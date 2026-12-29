@@ -7,7 +7,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Compressor v1.4 — 硬件加速视频精准压制</title>
+  <title>Video Compressor v1.5 — 硬件加速视频精准压制</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -37,7 +37,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           </svg>
         </div>
         <div>
-          <div class="brand-name">Video Compressor <span class="meta-chip meta-chip-subtle">v1.4</span></div>
+          <div class="brand-name">Video Compressor <span class="meta-chip meta-chip-subtle">v1.5</span></div>
           <div class="brand-meta">
             <span class="meta-chip" id="hostname-badge">检测主机中...</span>
             <span class="meta-chip meta-chip-subtle" id="probe-time-badge">--</span>
@@ -104,13 +104,36 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
       </section>
 
       <!-- 右侧：参数配置面板 -->
-      <aside class="panel config-panel">
+      <aside class="panel config-panel" id="config-panel">
         <div class="panel-header">
           <h2 class="panel-title">压制参数</h2>
           <span class="preview-target-tag" id="preview-target-tag">预览基准：1小时 10GB 样本</span>
         </div>
 
         <div class="config-body">
+          <!-- 作用范围切换：应用到全部 vs 仅当前选中视频 -->
+          <div class="scope-bar" id="scope-bar">
+            <div class="scope-top-row">
+              <div class="scope-switch" role="tablist" aria-label="参数作用范围">
+                <button type="button" class="scope-btn active" data-scope="global" role="tab">
+                  应用到全部
+                </button>
+                <button type="button" class="scope-btn" data-scope="task" id="btn-scope-task" role="tab" disabled>
+                  仅当前视频
+                </button>
+              </div>
+              <div class="scope-actions">
+                <button type="button" class="btn btn-ghost btn-xs hidden" id="btn-reset-task-opts" title="清除该视频的独立参数，恢复使用全局默认">
+                  恢复全局
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-apply-to-all" title="将当前参数设为全局默认，并同步覆盖所有待压制视频">
+                  同步到全部
+                </button>
+              </div>
+            </div>
+            <div class="scope-hint" id="scope-hint">修改将作为全局默认，作用于所有未单独设置的视频（编码器始终全队共用）</div>
+          </div>
+
           <!-- 模式切换 Tab -->
           <div class="segmented-tabs" role="tablist">
             <button type="button" class="tab-btn active" data-mode="target_size" role="tab">

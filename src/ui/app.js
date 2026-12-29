@@ -4,12 +4,26 @@
 (() => {
   "use strict";
 
+  const TASK_OPTION_KEYS = [
+    "mode",
+    "target_value",
+    "target_unit",
+    "quality",
+    "resolution",
+    "max_fps",
+    "audio_mode",
+    "output_dir",
+    "output_ext",
+    "enable_hw_scale",
+  ];
+
   const state = {
     hostname: "",
     hardware: null,
     tasks: [],
     selectedTaskId: null,
     queueRunning: false,
+    editScope: "global", // "global" | "task"
     options: {
       encoder: "",
       mode: "target_size",
@@ -26,6 +40,8 @@
     manualCmdEnabled: false,
     lastAutoCommand: "",
     previewTimer: null,
+    taskSyncTimer: null,
+    pendingTaskSync: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -115,6 +131,176 @@
     return window.pywebview && window.pywebview.api;
   }
 
+  function pickTaskOptions(src) {
+    const out = {};
+    TASK_OPTION_KEYS.forEach((k) => {
+      if (src && k in src) out[k] = src[k];
+    });
+    return out;
+  }
+
+  function getSelectedTask() {
+    if (!state.selectedTaskId) return null;
+    return state.tasks.find((t) => t.id === state.selectedTaskId) || null;
+  }
+
+  // 返回当前右侧面板展示并参与预览的有效参数（编码器始终取全局 state.options.encoder）
+  function getActiveOptions() {
+    const task = getSelectedTask();
+    if (state.editScope === "task" && task && task.custom_options) {
+      return {
+        ...state.options,
+        ...task.custom_options,
+        encoder: state.options.encoder,
+      };
+    }
+    return { ...state.options };
+  }
+
+  function formatCustomSummary(opts) {
+    if (!opts) return "";
+    const parts = [];
+    if (opts.mode === "quality") {
+      parts.push(`画质 Q${opts.quality ?? 24}`);
+    } else {
+      parts.push(`目标 ${opts.target_value ?? 2.5} ${opts.target_unit || "GB"}`);
+    }
+    if (opts.resolution && opts.resolution !== "original") {
+      parts.push(opts.resolution);
+    }
+    if (opts.max_fps && opts.max_fps !== "original") {
+      parts.push(`${opts.max_fps}fps`);
+    }
+    const audioMap = {
+      smart: "智能音频",
+      copy: "无损音频",
+      aac_192: "AAC 192k",
+      aac_128: "AAC 128k",
+    };
+    if (opts.audio_mode && opts.audio_mode !== "smart") {
+      parts.push(audioMap[opts.audio_mode] || opts.audio_mode);
+    }
+    if (opts.output_ext === ".mkv") {
+      parts.push("MKV");
+    }
+    if (opts.output_dir) {
+      parts.push("自定义目录");
+    }
+    return `独立设置：${parts.join(" · ")}`;
+  }
+
+  async function flushPendingTaskSync() {
+    if (state.taskSyncTimer) {
+      clearTimeout(state.taskSyncTimer);
+      state.taskSyncTimer = null;
+    }
+    const pending = state.pendingTaskSync;
+    state.pendingTaskSync = null;
+    if (!pending) return;
+    const api = getApi();
+    if (api) {
+      try {
+        await api.set_task_options(pending.taskId, pending.options);
+      } catch (err) {
+        console.error("set_task_options error:", err);
+      }
+    }
+  }
+
+  function scheduleTaskOptionSync(taskId, customOpts) {
+    state.pendingTaskSync = { taskId, options: { ...customOpts } };
+    clearTimeout(state.taskSyncTimer);
+    state.taskSyncTimer = setTimeout(() => {
+      flushPendingTaskSync();
+    }, 120);
+  }
+
+  // 修改右侧参数（编码器以外的参数根据当前 editScope 写入全局或当前任务）
+  function updateActiveOption(patch, { rerenderQueue = false } = {}) {
+    if (state.editScope === "task") {
+      const task = getSelectedTask();
+      if (!task) {
+        state.editScope = "global";
+      } else if (task.status === "running") {
+        showToast("正在压制的任务无法修改独立参数", "error");
+        syncFormFromOptions();
+        return;
+      } else {
+        const hadCustom = Boolean(task.custom_options);
+        if (!task.custom_options) {
+          task.custom_options = pickTaskOptions(state.options);
+        }
+        Object.assign(task.custom_options, patch);
+        scheduleTaskOptionSync(task.id, task.custom_options);
+        if (!hadCustom || rerenderQueue) {
+          renderQueue();
+        } else {
+          const summaryEl = document.querySelector(`[data-custom-summary-id="${task.id}"]`);
+          if (summaryEl) {
+            summaryEl.textContent = formatCustomSummary(task.custom_options);
+          }
+        }
+        renderScopeBar();
+        schedulePreview();
+        return;
+      }
+    }
+    Object.assign(state.options, patch);
+    renderScopeBar();
+    schedulePreview();
+  }
+
+  function renderScopeBar() {
+    const bar = $("scope-bar");
+    const panel = $("config-panel");
+    const taskBtn = $("btn-scope-task");
+    const resetBtn = $("btn-reset-task-opts");
+    const applyAllBtn = $("btn-apply-to-all");
+    const hintEl = $("scope-hint");
+    if (!bar || !taskBtn || !hintEl) return;
+
+    const selected = getSelectedTask();
+    const customCount = state.tasks.filter((t) => Boolean(t.custom_options)).length;
+    const isTaskRunning = Boolean(selected && selected.status === "running");
+
+    if (!selected && state.editScope === "task") {
+      state.editScope = "global";
+    }
+
+    taskBtn.disabled = !selected || isTaskRunning;
+    taskBtn.title = !selected
+      ? "请先添加视频任务"
+      : isTaskRunning
+      ? "正在压制的任务无法修改独立参数"
+      : "仅对当前选中的视频生效";
+
+    const isTaskMode = state.editScope === "task" && Boolean(selected);
+    bar.classList.toggle("is-task", isTaskMode);
+    if (panel) panel.classList.toggle("scope-task-active", isTaskMode);
+
+    document.querySelectorAll(".scope-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.scope === (isTaskMode ? "task" : "global"));
+    });
+
+    if (isTaskMode) {
+      resetBtn.classList.remove("hidden");
+      applyAllBtn.classList.remove("hidden");
+      applyAllBtn.textContent = "应用到全部";
+      hintEl.textContent = `正在单独配置「${selected.media.filename}」（编码器仍与全队共用）`;
+    } else {
+      resetBtn.classList.add("hidden");
+      applyAllBtn.classList.toggle("hidden", customCount === 0);
+      applyAllBtn.textContent = `全部同步为全局 (${customCount})`;
+      if (selected && selected.custom_options) {
+        hintEl.textContent = `当前浏览全局默认；选中的「${selected.media.filename}」已单独设置，切至「仅当前视频」可编辑`;
+      } else if (customCount > 0) {
+        hintEl.textContent = `修改作用于未单独设置的视频（队列中另有 ${customCount} 个视频已单独设置）`;
+      } else {
+        hintEl.textContent = "修改将作为全局默认，作用于所有未单独设置的视频（编码器始终全队共用）";
+      }
+    }
+  }
+
   // ==================== 硬件编码器渲染 ====================
   function renderHardware() {
     const hw = state.hardware;
@@ -179,7 +365,8 @@
     const desc = $("hw-scale-desc");
     if (!cb || !wrap || !desc) return;
 
-    const vendor = getEncoderVendor(state.options.encoder);
+    const activeOpts = getActiveOptions();
+    const vendor = getEncoderVendor(activeOpts.encoder);
     const hwScaleMap = (state.hardware && state.hardware.hw_scale) || {};
 
     if (vendor === "cpu") {
@@ -193,7 +380,7 @@
     const cap = hwScaleMap[vendor];
     if (cap && cap.available) {
       cb.disabled = false;
-      cb.checked = state.options.enable_hw_scale !== false;
+      cb.checked = activeOpts.enable_hw_scale !== false;
       wrap.classList.remove("disabled");
       desc.textContent = `本机支持 ${cap.hwaccel} 硬件解码直通与 ${cap.filter} 零拷贝缩放，异常片源自动回退软解`;
     } else {
@@ -314,6 +501,14 @@
             ? `<span class="scale-badge scale-badge-fallback">回退软解</span>`
             : "";
 
+        const customBadge = t.custom_options
+          ? `<span class="scale-badge scale-badge-custom">已单独设置</span>`
+          : "";
+
+        const customSummary = t.custom_options
+          ? `<div class="task-custom-summary" data-custom-summary-id="${t.id}">${escapeHtml(formatCustomSummary(t.custom_options))}</div>`
+          : "";
+
         const fallbackBanner = t.fallback_notice
           ? `<div class="task-fallback-note">${escapeHtml(t.fallback_notice)}</div>`
           : "";
@@ -323,6 +518,7 @@
             <div class="task-top">
               <div class="task-name">${escapeHtml(m.filename)}</div>
               <div class="task-actions-inline">
+                ${customBadge}
                 ${scalePill}
                 <span class="status-pill status-${t.status}">${statusLabel(t.status)}</span>
                 ${actionButtons.join("")}
@@ -334,6 +530,7 @@
               <span>${m.display_width || m.width}×${m.display_height || m.height} · ${m.fps ? m.fps.toFixed(0) : "--"}fps · ${(m.video_codec || "").toUpperCase()}</span>
               <span>音频 ${audioTxt}</span>
             </div>
+            ${customSummary}
             ${fallbackBanner}
             ${
               showProgress
@@ -379,7 +576,7 @@
 
   // ==================== 表单同步与实时码率预览 ====================
   function syncFormFromOptions() {
-    const o = state.options;
+    const o = getActiveOptions();
     document.querySelectorAll(".tab-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.mode === o.mode);
     });
@@ -400,6 +597,7 @@
     $("container-select").value = o.output_ext === ".mkv" ? ".mkv" : ".mp4";
     $("output-dir-input").value = o.output_dir || "";
     updateHwScaleControl();
+    renderScopeBar();
   }
 
   function schedulePreview() {
@@ -411,7 +609,7 @@
     const api = getApi();
     if (!api) return;
     try {
-      const plan = await api.preview_plan(state.selectedTaskId, state.options);
+      const plan = await api.preview_plan(state.selectedTaskId, getActiveOptions());
       renderPlanPreview(plan);
     } catch (err) {
       console.error("preview_plan error:", err);
@@ -486,7 +684,8 @@
     $("cmp-src-res").textContent = srcW && srcH ? `${srcW}×${srcH}` : "--";
     const outResEl = $("cmp-out-res");
     const resChanged = srcW && srcH && (outW !== srcW || outH !== srcH);
-    const resLimited = state.options.resolution && state.options.resolution !== "original";
+    const activeOpts = getActiveOptions();
+    const resLimited = activeOpts.resolution && activeOpts.resolution !== "original";
     outResEl.textContent = outW && outH
       ? (resChanged ? `缩放至 ${outW}×${outH}` : resLimited ? `保持 ${outW}×${outH}（只降不升）` : `保持 ${outW}×${outH}`)
       : "--";
@@ -498,7 +697,7 @@
     $("cmp-src-fps").textContent = formatFps(srcFps);
     const outFpsEl = $("cmp-out-fps");
     const fpsChanged = srcFps > 0 && outFps > 0 && Math.abs(outFps - srcFps) >= 0.5;
-    const fpsLimited = state.options.max_fps && state.options.max_fps !== "original";
+    const fpsLimited = activeOpts.max_fps && activeOpts.max_fps !== "original";
     outFpsEl.textContent = outFps > 0
       ? (fpsChanged ? `降至 ${formatFps(outFps)}` : fpsLimited ? `保持 ${formatFps(outFps)}（只降不升）` : `保持 ${formatFps(outFps)}`)
       : "--";
@@ -595,6 +794,11 @@
         showToast(payload.errors[0], "error");
       }
       renderQueue();
+      const sel = getSelectedTask();
+      if (!sel || (state.editScope === "task" && !sel.custom_options)) {
+        state.editScope = "global";
+      }
+      syncFormFromOptions();
       schedulePreview();
     } else if (event === "task_progress") {
       patchTaskProgress(payload);
@@ -676,11 +880,77 @@
 
     // 开始压制 / 全部中止
     $("btn-start-queue").addEventListener("click", async () => {
+      await flushPendingTaskSync();
       const customCmd = state.manualCmdEnabled ? $("cmd-textarea").value.trim() : null;
       const res = await getApi().start_queue(state.options, customCmd, state.selectedTaskId);
       if (res && !res.ok && res.error) {
         showToast(res.error, "error");
       }
+    });
+
+    // 作用范围切换（应用到全部 vs 仅当前视频）
+    document.querySelectorAll(".scope-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const nextScope = btn.dataset.scope;
+        if (nextScope === state.editScope) return;
+        await flushPendingTaskSync();
+
+        if (nextScope === "task") {
+          const task = getSelectedTask();
+          if (!task) return;
+          if (task.status === "running") {
+            showToast("正在压制的任务无法修改独立参数", "error");
+            return;
+          }
+          if (!task.custom_options) {
+            task.custom_options = pickTaskOptions(state.options);
+            const res = await getApi().set_task_options(task.id, task.custom_options);
+            if (res && !res.ok) {
+              task.custom_options = null;
+              showToast(res.error || "无法开启独立设置", "error");
+              return;
+            }
+          }
+          state.editScope = "task";
+          renderQueue();
+          syncFormFromOptions();
+          schedulePreview();
+        } else {
+          state.editScope = "global";
+          syncFormFromOptions();
+          schedulePreview();
+        }
+      });
+    });
+
+    // 恢复当前视频为全局默认
+    $("btn-reset-task-opts").addEventListener("click", async () => {
+      const task = getSelectedTask();
+      if (!task) return;
+      await flushPendingTaskSync();
+      await getApi().clear_task_options(task.id);
+      task.custom_options = null;
+      state.editScope = "global";
+      renderQueue();
+      syncFormFromOptions();
+      schedulePreview();
+      showToast(`已恢复「${task.media.filename}」使用全局默认设置`);
+    });
+
+    // 将当前参数设为全局默认，并覆盖所有非运行中任务
+    $("btn-apply-to-all").addEventListener("click", async () => {
+      await flushPendingTaskSync();
+      const active = getActiveOptions();
+      Object.assign(state.options, active);
+      await getApi().apply_options_to_all(state.options);
+      state.tasks.forEach((t) => {
+        if (t.status !== "running") t.custom_options = null;
+      });
+      state.editScope = "global";
+      renderQueue();
+      syncFormFromOptions();
+      schedulePreview();
+      showToast("已将当前参数应用到全部待压制视频", "success");
     });
 
     $("btn-abort-all").addEventListener("click", async () => {
@@ -706,8 +976,12 @@
 
       const card = e.target.closest(".task-card");
       if (card) {
+        await flushPendingTaskSync();
         state.selectedTaskId = card.dataset.taskId;
+        const selected = getSelectedTask();
+        state.editScope = selected && selected.custom_options ? "task" : "global";
         renderQueue();
+        syncFormFromOptions();
         schedulePreview();
       }
     });
@@ -715,91 +989,84 @@
     // 模式切换 Tab
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.options.mode = btn.dataset.mode;
+        updateActiveOption({ mode: btn.dataset.mode }, { rerenderQueue: true });
         syncFormFromOptions();
-        schedulePreview();
       });
     });
 
     // 目标体积输入与单位切换
     $("target-value-input").addEventListener("input", (e) => {
       const val = parseFloat(e.target.value);
-      state.options.target_value = isNaN(val) ? 0 : val;
-      schedulePreview();
+      updateActiveOption({ target_value: isNaN(val) ? 0 : val });
     });
 
     document.querySelectorAll(".unit-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const nextUnit = btn.dataset.unit;
-        if (nextUnit === state.options.target_unit) return;
-        const cur = Number(state.options.target_value) || 0;
-        if (nextUnit === "MB" && state.options.target_unit === "GB") {
-          state.options.target_value = Math.round(cur * 1024);
-        } else if (nextUnit === "GB" && state.options.target_unit === "MB") {
-          state.options.target_value = Number((cur / 1024).toFixed(2));
+        const curOpts = getActiveOptions();
+        if (nextUnit === curOpts.target_unit) return;
+        const cur = Number(curOpts.target_value) || 0;
+        let nextVal = cur;
+        if (nextUnit === "MB" && curOpts.target_unit === "GB") {
+          nextVal = Math.round(cur * 1024);
+        } else if (nextUnit === "GB" && curOpts.target_unit === "MB") {
+          nextVal = Number((cur / 1024).toFixed(2));
         }
-        state.options.target_unit = nextUnit;
+        updateActiveOption({ target_value: nextVal, target_unit: nextUnit }, { rerenderQueue: true });
         syncFormFromOptions();
-        schedulePreview();
       });
     });
 
     // 预设体积按钮
     document.querySelectorAll(".preset-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.options.target_value = Number(btn.dataset.val);
-        state.options.target_unit = btn.dataset.unit;
+        updateActiveOption(
+          { target_value: Number(btn.dataset.val), target_unit: btn.dataset.unit },
+          { rerenderQueue: true }
+        );
         syncFormFromOptions();
-        schedulePreview();
       });
     });
 
     // 画质滑块
     $("quality-range").addEventListener("input", (e) => {
-      state.options.quality = Number(e.target.value);
-      $("quality-value-label").textContent = qualityDesc(state.options.quality);
-      schedulePreview();
+      const q = Number(e.target.value);
+      $("quality-value-label").textContent = qualityDesc(q);
+      updateActiveOption({ quality: q });
     });
 
-    // 高级选项
+    // 高级选项与对照表内联设置
     $("resolution-select").addEventListener("change", (e) => {
-      state.options.resolution = e.target.value;
-      schedulePreview();
+      updateActiveOption({ resolution: e.target.value }, { rerenderQueue: true });
     });
 
     $("fps-select").addEventListener("change", (e) => {
-      state.options.max_fps = e.target.value;
-      schedulePreview();
+      updateActiveOption({ max_fps: e.target.value }, { rerenderQueue: true });
     });
 
     $("audio-select").addEventListener("change", (e) => {
-      state.options.audio_mode = e.target.value;
-      schedulePreview();
+      updateActiveOption({ audio_mode: e.target.value }, { rerenderQueue: true });
     });
 
     $("container-select").addEventListener("change", (e) => {
-      state.options.output_ext = e.target.value;
-      schedulePreview();
+      updateActiveOption({ output_ext: e.target.value }, { rerenderQueue: true });
     });
 
     $("hw-scale-checkbox").addEventListener("change", (e) => {
-      state.options.enable_hw_scale = Boolean(e.target.checked);
-      schedulePreview();
+      updateActiveOption({ enable_hw_scale: Boolean(e.target.checked) });
     });
 
     $("btn-pick-dir").addEventListener("click", async () => {
       const res = await getApi().pick_output_dir();
       if (res && res.path) {
-        state.options.output_dir = res.path;
+        updateActiveOption({ output_dir: res.path }, { rerenderQueue: true });
         $("output-dir-input").value = res.path;
-        schedulePreview();
       }
     });
 
     $("btn-reset-dir").addEventListener("click", () => {
-      state.options.output_dir = "";
+      updateActiveOption({ output_dir: "" }, { rerenderQueue: true });
       $("output-dir-input").value = "";
-      schedulePreview();
     });
 
     // 命令行折叠抽屉

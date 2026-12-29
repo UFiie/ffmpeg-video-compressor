@@ -43,6 +43,24 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "enable_hw_scale": True,
 }
 
+# 允许按单个视频独立覆盖的参数键（编码器 encoder 始终保持全队共用）
+TASK_OPTION_KEYS: tuple[str, ...] = (
+    "mode",
+    "target_value",
+    "target_unit",
+    "quality",
+    "resolution",
+    "max_fps",
+    "audio_mode",
+    "output_dir",
+    "output_ext",
+    "enable_hw_scale",
+)
+
+
+def _extract_task_options(data: dict[str, Any]) -> dict[str, Any]:
+    return {k: data[k] for k in TASK_OPTION_KEYS if k in data}
+
 
 @dataclass
 class QueueTask:
@@ -61,9 +79,10 @@ class QueueTask:
     avg_speed: float = 0.0
     error_message: str = ""
     command_used: str = ""
-    scale_mode: str = "none"  # hardware | software | none
+    scale_mode: str = "none"  # hardware | hw_decode | software | none
     scale_filter: str = ""
     fallback_notice: str = ""
+    custom_options: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -85,6 +104,7 @@ class QueueTask:
             "scale_mode": self.scale_mode,
             "scale_filter": self.scale_filter,
             "fallback_notice": self.fallback_notice,
+            "custom_options": dict(self.custom_options) if self.custom_options is not None else None,
         }
 
 
@@ -502,6 +522,47 @@ class AppBridge:
         )
         return {"ok": True}
 
+    def set_task_options(self, task_id: str, options_dict: dict[str, Any] | None) -> dict[str, Any]:
+        """为单个任务设置独立压制参数（编码器始终保持全局共用）；传 None 则清除独立设置。"""
+        updated_task: dict[str, Any] | None = None
+        with self._lock:
+            for t in self._tasks:
+                if t.id == task_id:
+                    if t.status == "running":
+                        return {"ok": False, "error": "正在压制的任务无法修改参数。"}
+                    t.custom_options = _extract_task_options(options_dict) if options_dict else None
+                    updated_task = t.to_dict()
+                    break
+        if updated_task is None:
+            return {"ok": False, "error": "未找到指定任务。"}
+        return {"ok": True, "task": updated_task}
+
+    def clear_task_options(self, task_id: str) -> dict[str, Any]:
+        """清除单个任务的独立压制参数，恢复使用全局默认设置。"""
+        with self._lock:
+            for t in self._tasks:
+                if t.id == task_id and t.status != "running":
+                    t.custom_options = None
+                    break
+        self._emit(
+            "queue_updated",
+            {"tasks": self._snapshot_tasks(), "queue_running": self._queue_running},
+        )
+        return {"ok": True}
+
+    def apply_options_to_all(self, options_dict: dict[str, Any]) -> dict[str, Any]:
+        """将传入参数设为全局默认，并清除所有非运行中任务的独立覆盖设置。"""
+        with self._lock:
+            for t in self._tasks:
+                if t.status != "running":
+                    t.custom_options = None
+        self.save_preferences(options_dict)
+        self._emit(
+            "queue_updated",
+            {"tasks": self._snapshot_tasks(), "queue_running": self._queue_running},
+        )
+        return {"ok": True}
+
     def reveal_file(self, file_path: str) -> dict[str, Any]:
         """在 Windows 文件资源管理器中定位并选中指定文件。"""
         p = Path(file_path)
@@ -533,14 +594,16 @@ class AppBridge:
             self._abort_requested = False
 
         fallback_enc = (self._hardware_info or {}).get("recommended_encoder", "libx265")
-        options = _build_options_from_dict(options_dict, fallback_enc)
-        self.save_preferences(options_dict)
+        global_options_dict = dict(options_dict)
+        if not global_options_dict.get("encoder"):
+            global_options_dict["encoder"] = fallback_enc
+        self.save_preferences(global_options_dict)
 
         custom_cmd_str = (custom_command or "").strip() or None
 
         self._worker_thread = threading.Thread(
             target=self._run_queue_worker,
-            args=(options, custom_cmd_str, selected_task_id),
+            args=(global_options_dict, fallback_enc, custom_cmd_str, selected_task_id),
             daemon=True,
         )
         self._worker_thread.start()
@@ -552,7 +615,8 @@ class AppBridge:
 
     def _run_queue_worker(
         self,
-        options: EncodeOptions,
+        global_options_dict: dict[str, Any],
+        fallback_encoder: str,
         custom_command: str | None,
         selected_task_id: str | None,
     ) -> None:
@@ -573,9 +637,17 @@ class AppBridge:
                     task.error_message = ""
                     task.fallback_notice = ""
                     self._current_task_id = task.id
+                    task_override = dict(task.custom_options) if task.custom_options else None
+
+                effective_dict = dict(global_options_dict)
+                if task_override:
+                    for key in TASK_OPTION_KEYS:
+                        if key in task_override:
+                            effective_dict[key] = task_override[key]
+                task_options = _build_options_from_dict(effective_dict, fallback_encoder)
 
                 hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
-                plan = build_encode_plan(task.media, options, hw_scale_caps=hw_scale_caps)
+                plan = build_encode_plan(task.media, task_options, hw_scale_caps=hw_scale_caps)
                 use_custom = (
                     custom_command is not None
                     and not custom_used

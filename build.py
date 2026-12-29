@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "VideoCompressor"
-APP_VERSION = "v1.4"
+APP_VERSION = "v1.5"
 DIST_APP_DIR = ROOT / "dist" / APP_NAME
 
 
@@ -102,6 +102,11 @@ def main() -> int:
         _copy_ffmpeg_binaries(DIST_APP_DIR / "bin")
     else:
         (DIST_APP_DIR / "bin").mkdir(parents=True, exist_ok=True)
+
+    license_src = ROOT / "LICENSE"
+    if license_src.is_file():
+        shutil.copy2(license_src, DIST_APP_DIR / "LICENSE")
+        print(f"[Bundle] {'LICENSE':<12} <- {license_src}")
 
     # 统计发布目录总大小
     total_bytes = sum(f.stat().st_size for f in DIST_APP_DIR.rglob("*") if f.is_file())

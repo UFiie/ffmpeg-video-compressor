@@ -215,6 +215,12 @@ body {
   font-size: 12px;
 }
 
+.btn-xs {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
 .btn-icon {
   width: 14px;
   height: 14px;
@@ -588,6 +594,93 @@ body {
 
 .config-body > * {
   flex-shrink: 0;
+}
+
+/* ==================== 作用范围切换条（全局 vs 单视频） ==================== */
+.config-panel.scope-task-active {
+  border-color: rgba(139, 92, 246, 0.55);
+}
+
+.scope-bar {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.scope-bar.is-task {
+  border-color: rgba(139, 92, 246, 0.55);
+  background: rgba(139, 92, 246, 0.08);
+}
+
+.scope-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scope-switch {
+  display: inline-flex;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.scope-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.scope-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.scope-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.scope-bar.is-task .scope-btn.active {
+  background: #7c3aed;
+  color: #fff;
+}
+
+.scope-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.scope-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scope-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.scope-bar.is-task .scope-hint {
+  color: #c4b5fd;
 }
 
 .segmented-tabs {
@@ -1088,6 +1181,22 @@ body {
 .scale-badge-fallback {
   background: var(--warning-soft);
   color: #fbbf24;
+}
+
+.scale-badge-custom {
+  background: rgba(139, 92, 246, 0.18);
+  color: #c4b5fd;
+}
+
+.task-custom-summary {
+  margin-top: 6px;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(139, 92, 246, 0.28);
+  color: #ddd6fe;
+  font-variant-numeric: tabular-nums;
 }
 
 .hw-scale-toggle {
