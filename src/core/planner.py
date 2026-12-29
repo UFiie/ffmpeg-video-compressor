@@ -51,7 +51,7 @@ class EncodePlan:
     command: list[str]
     command_preview: str
     target_resolution: list[int] | None = None
-    scale_mode: str = "none"  # "hardware" | "software" | "none"
+    scale_mode: str = "none"  # "hardware" | "hw_decode" | "software" | "none"
     scale_filter: str = ""
     fallback_command: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -237,6 +237,25 @@ def _build_video_args(
     return ["-c:v", encoder, "-crf", str(q), "-preset", "medium"]
 
 
+def _build_hw_decode_args(
+    vendor: str,
+    hw_scale_caps: dict[str, Any] | None,
+) -> tuple[list[str], str] | None:
+    """若当前阵营支持全硬件零拷贝管线，返回无缩放直通时的 (input_pre_args, hwaccel_name)。"""
+    if not hw_scale_caps or vendor not in ("nvenc", "qsv", "amf"):
+        return None
+
+    cap = hw_scale_caps.get(vendor)
+    if not isinstance(cap, dict) or not cap.get("available"):
+        return None
+
+    hwaccel = str(cap.get("hwaccel") or "")
+    hwaccel_fmt = str(cap.get("hwaccel_output_format") or "")
+    if not hwaccel or not hwaccel_fmt:
+        return None
+    return (["-hwaccel", hwaccel, "-hwaccel_output_format", hwaccel_fmt], hwaccel)
+
+
 def _build_hw_scale_pipeline(
     vendor: str,
     target_w: int,
@@ -387,6 +406,13 @@ def build_encode_plan(
         else:
             scale_filter = sw_vf
             scale_mode = "software"
+    elif options.enable_hw_scale:
+        hw_dec = _build_hw_decode_args(vendor, hw_scale_caps)
+        if hw_dec is not None:
+            pre_input_args, hwaccel_name = hw_dec
+            scale_mode = "hw_decode"
+            scale_filter = hwaccel_name
+            hw_zero_copy = True
 
     cmd: list[str] = []
     if not errors:
@@ -399,10 +425,10 @@ def build_encode_plan(
             target_video_kbps=target_video_kbps,
             audio_args=audio_args,
             pre_input_args=pre_input_args,
-            vf_expr=scale_filter,
+            vf_expr=scale_filter if scale_mode in ("hardware", "software") else "",
             hw_zero_copy=hw_zero_copy,
         )
-        # 若主命令走全硬件零拷贝缩放，预生成软件缩放回退命令供 runner 无缝兜底
+        # 若主命令走全硬件零拷贝（缩放或直通），预生成软件解码/缩放回退命令供 runner 无缝兜底
         if scale_mode == "hardware" and target_res is not None:
             fallback_cmd = _assemble_command(
                 ffmpeg_bin=ffmpeg_bin,
@@ -414,6 +440,19 @@ def build_encode_plan(
                 audio_args=audio_args,
                 pre_input_args=[],
                 vf_expr=f"scale={target_res[0]}:{target_res[1]}:flags=lanczos",
+                hw_zero_copy=False,
+            )
+        elif scale_mode == "hw_decode":
+            fallback_cmd = _assemble_command(
+                ffmpeg_bin=ffmpeg_bin,
+                media=media,
+                output_path=output_path,
+                options=options,
+                vendor=vendor,
+                target_video_kbps=target_video_kbps,
+                audio_args=audio_args,
+                pre_input_args=[],
+                vf_expr="",
                 hw_zero_copy=False,
             )
 

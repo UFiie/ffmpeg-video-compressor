@@ -568,16 +568,26 @@ class AppBridge:
                         },
                     )
 
-                def _on_fallback(notice: str, tid: str = task.id, fb_cmd: list[str] | None = fallback_cmd) -> None:
+                def _on_fallback(
+                    notice: str,
+                    tid: str = task.id,
+                    fb_cmd: list[str] | None = fallback_cmd,
+                    orig_mode: str = plan.scale_mode,
+                ) -> None:
+                    actual_notice = (
+                        "该片源不支持硬件解码直通，已自动回退软件解码"
+                        if orig_mode == "hw_decode"
+                        else notice
+                    )
                     with self._lock:
                         for item in self._tasks:
                             if item.id == tid:
-                                item.scale_mode = "software"
-                                item.fallback_notice = notice
+                                item.scale_mode = "none" if orig_mode == "hw_decode" else "software"
+                                item.fallback_notice = actual_notice
                                 if fb_cmd:
                                     item.command_used = subprocess.list2cmdline(fb_cmd)
                                 break
-                    self._emit("task_notice", {"task_id": tid, "message": notice})
+                    self._emit("task_notice", {"task_id": tid, "message": actual_notice})
                     self._emit(
                         "queue_updated",
                         {"tasks": self._snapshot_tasks(), "queue_running": True},

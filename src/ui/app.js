@@ -154,7 +154,7 @@
       cb.disabled = true;
       cb.checked = false;
       wrap.classList.add("disabled");
-      desc.textContent = "当前为 CPU 软编，缩放将使用 Lanczos 软件滤镜";
+      desc.textContent = "当前为 CPU 软编，将使用软件解码与 Lanczos 缩放";
       return;
     }
 
@@ -163,13 +163,13 @@
       cb.disabled = false;
       cb.checked = state.options.enable_hw_scale !== false;
       wrap.classList.remove("disabled");
-      desc.textContent = `本机支持 ${cap.filter} (${cap.hwaccel}) 零拷贝加速，异常片源自动回退软件缩放`;
+      desc.textContent = `本机支持 ${cap.hwaccel} 硬件解码直通与 ${cap.filter} 零拷贝缩放，异常片源自动回退软解`;
     } else {
       cb.disabled = true;
       cb.checked = false;
       wrap.classList.add("disabled");
-      const reason = (cap && cap.error) || "当前显卡驱动或 FFmpeg 未支持该硬件缩放滤镜";
-      desc.textContent = `不可用：${reason}（将自动走软件缩放）`;
+      const reason = (cap && cap.error) || "当前显卡驱动或 FFmpeg 未支持该硬件管线";
+      desc.textContent = `不可用：${reason}（将自动走软件解码/缩放）`;
     }
   }
 
@@ -274,8 +274,12 @@
         const scalePill =
           t.scale_mode === "hardware"
             ? `<span class="scale-badge scale-badge-hw">硬件缩放</span>`
+            : t.scale_mode === "hw_decode"
+            ? `<span class="scale-badge scale-badge-hw">硬件直通</span>`
             : t.scale_mode === "software"
             ? `<span class="scale-badge ${t.fallback_notice ? "scale-badge-fallback" : "scale-badge-sw"}">${t.fallback_notice ? "回退软缩" : "软件缩放"}</span>`
+            : t.fallback_notice
+            ? `<span class="scale-badge scale-badge-fallback">回退软解</span>`
             : "";
 
         const fallbackBanner = t.fallback_notice
@@ -430,6 +434,9 @@
       if (plan.scale_mode === "hardware") {
         const resTxt = plan.target_resolution ? ` → ${plan.target_resolution[0]}×${plan.target_resolution[1]}` : "";
         scaleBadge.textContent = `硬件缩放 (${plan.scale_filter.split("=")[0]})${resTxt}`;
+        scaleBadge.className = "scale-badge scale-badge-hw";
+      } else if (plan.scale_mode === "hw_decode") {
+        scaleBadge.textContent = `全硬件零拷贝直通 (${plan.scale_filter || "hwaccel"})`;
         scaleBadge.className = "scale-badge scale-badge-hw";
       } else if (plan.scale_mode === "software") {
         const resTxt = plan.target_resolution ? ` → ${plan.target_resolution[0]}×${plan.target_resolution[1]}` : "";
