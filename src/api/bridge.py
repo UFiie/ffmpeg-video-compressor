@@ -1,0 +1,661 @@
+"""PyWebView 前后端桥接 API 与队列执行引擎。"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import socket
+import subprocess
+import threading
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import webview
+
+from src.core import get_subprocess_kwargs, resolve_binary
+from src.core.hardware import detect_hardware, get_config_path
+from src.core.planner import EncodeOptions, build_encode_plan
+from src.core.probe import MediaInfo, probe_media
+from src.core.runner import FFmpegRunner, ProgressInfo
+
+VIDEO_EXTENSIONS = {
+    ".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv",
+    ".ts", ".m2ts", ".mts", ".wmv", ".m4v", ".mpg", ".mpeg",
+}
+
+DEFAULT_PREFERENCES: dict[str, Any] = {
+    "mode": "target_size",
+    "target_value": 2.5,
+    "target_unit": "GB",
+    "quality": 24,
+    "resolution": "original",
+    "max_fps": None,
+    "audio_mode": "smart",
+    "output_dir": "",
+    "encoder": "",
+    "enable_hw_scale": True,
+}
+
+
+@dataclass
+class QueueTask:
+    id: str
+    media: MediaInfo
+    status: str = "pending"  # pending | running | done | cancelled | error
+    percent: float = 0.0
+    speed: float = 0.0
+    eta_sec: float | None = None
+    current_size_mb: float = 0.0
+    output_path: str = ""
+    output_size_mb: float = 0.0
+    target_size_mb: float | None = None
+    error_pct: float | None = None
+    elapsed_sec: float = 0.0
+    avg_speed: float = 0.0
+    error_message: str = ""
+    command_used: str = ""
+    scale_mode: str = "none"  # hardware | software | none
+    scale_filter: str = ""
+    fallback_notice: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "media": self.media.to_dict(),
+            "status": self.status,
+            "percent": self.percent,
+            "speed": self.speed,
+            "eta_sec": self.eta_sec,
+            "current_size_mb": self.current_size_mb,
+            "output_path": self.output_path,
+            "output_size_mb": self.output_size_mb,
+            "target_size_mb": self.target_size_mb,
+            "error_pct": self.error_pct,
+            "elapsed_sec": self.elapsed_sec,
+            "avg_speed": self.avg_speed,
+            "error_message": self.error_message,
+            "command_used": self.command_used,
+            "scale_mode": self.scale_mode,
+            "scale_filter": self.scale_filter,
+            "fallback_notice": self.fallback_notice,
+        }
+
+
+def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> EncodeOptions:
+    mode = str(data.get("mode") or "target_size")
+    encoder = str(data.get("encoder") or fallback_encoder or "libx265")
+
+    target_size_mb: float | None = None
+    if mode == "target_size":
+        raw_mb = data.get("target_size_mb")
+        if raw_mb is not None and raw_mb != "":
+            try:
+                target_size_mb = float(raw_mb)
+            except (TypeError, ValueError):
+                target_size_mb = None
+        else:
+            try:
+                val = float(data.get("target_value", 2.5))
+                unit = str(data.get("target_unit", "GB")).upper()
+                target_size_mb = val * 1024.0 if unit == "GB" else val
+            except (TypeError, ValueError):
+                target_size_mb = None
+
+    try:
+        quality = int(data.get("quality", 24))
+    except (TypeError, ValueError):
+        quality = 24
+
+    raw_fps = data.get("max_fps")
+    max_fps: int | None = None
+    if raw_fps not in (None, "", "original", 0, "0"):
+        try:
+            max_fps = int(raw_fps)
+        except (TypeError, ValueError):
+            max_fps = None
+
+    output_dir = str(data.get("output_dir") or "").strip() or None
+    enable_hw_scale = bool(data.get("enable_hw_scale", True))
+
+    return EncodeOptions(
+        encoder=encoder,
+        mode=mode,
+        target_size_mb=target_size_mb,
+        quality=quality,
+        audio_mode=str(data.get("audio_mode") or "smart"),
+        resolution=str(data.get("resolution") or "original"),
+        max_fps=max_fps,
+        output_dir=output_dir,
+        output_ext=".mp4",
+        enable_hw_scale=enable_hw_scale,
+    )
+
+
+def _parse_custom_command(raw_cmd: str) -> list[str]:
+    """解析用户手动微调后的 FFmpeg 命令行（兼容 Windows 引号路径）。"""
+    tokens = shlex.split(raw_cmd.strip(), posix=False)
+    cleaned: list[str] = []
+    for tok in tokens:
+        if len(tok) >= 2 and ((tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")):
+            cleaned.append(tok[1:-1])
+        else:
+            cleaned.append(tok)
+    if not cleaned:
+        raise ValueError("自定义 FFmpeg 命令为空。")
+    # 允许用户简写 ffmpeg 或写完整路径
+    exe_lower = Path(cleaned[0]).name.lower()
+    if exe_lower in ("ffmpeg", "ffmpeg.exe"):
+        cleaned[0] = resolve_binary("ffmpeg")
+    return cleaned
+
+
+class AppBridge:
+    """暴露给 PyWebView 前端的 Python API。内部状态均使用下划线前缀避免被反射暴露。"""
+
+    def __init__(self) -> None:
+        self._window: Any = None
+        self._lock = threading.RLock()
+        self._tasks: list[QueueTask] = []
+        self._runner = FFmpegRunner()
+        self._queue_running = False
+        self._abort_requested = False
+        self._current_task_id: str | None = None
+        self._worker_thread: threading.Thread | None = None
+        self._hardware_info: dict[str, Any] | None = None
+
+    def attach_window(self, window: Any) -> None:
+        self._window = window
+
+    def _emit(self, event: str, payload: Any) -> None:
+        win = self._window
+        if win is None:
+            return
+        try:
+            js = (
+                "window.__onBackendEvent && window.__onBackendEvent("
+                f"{json.dumps(event, ensure_ascii=False)}, "
+                f"{json.dumps(payload, ensure_ascii=False)})"
+            )
+            win.evaluate_js(js)
+        except Exception:
+            pass
+
+    def _load_preferences(self) -> dict[str, Any]:
+        cfg_path = get_config_path()
+        prefs = dict(DEFAULT_PREFERENCES)
+        if cfg_path.is_file():
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                saved = data.get("preferences")
+                if isinstance(saved, dict):
+                    prefs.update(saved)
+            except (OSError, json.JSONDecodeError):
+                pass
+        return prefs
+
+    def save_preferences(self, prefs: dict[str, Any]) -> dict[str, Any]:
+        cfg_path = get_config_path()
+        data: dict[str, Any] = {}
+        if cfg_path.is_file():
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                data = {}
+
+        merged = self._load_preferences()
+        for key in DEFAULT_PREFERENCES:
+            if key in prefs:
+                merged[key] = prefs[key]
+        data["preferences"] = merged
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "preferences": merged}
+
+    def init_state(self) -> dict[str, Any]:
+        """前端启动初始化：读取硬件缓存（无缓存时自动探测）、偏好与当前队列。"""
+        hw = detect_hardware(force=False)
+        self._hardware_info = hw
+        prefs = self._load_preferences()
+        if not prefs.get("encoder") or prefs["encoder"] not in hw.get("available_encoders", []):
+            prefs["encoder"] = hw.get("recommended_encoder", "libx265")
+
+        with self._lock:
+            tasks_snapshot = [t.to_dict() for t in self._tasks]
+            running = self._queue_running
+
+        return {
+            "hostname": socket.gethostname(),
+            "hardware": hw,
+            "preferences": prefs,
+            "tasks": tasks_snapshot,
+            "queue_running": running,
+        }
+
+    def redetect_hardware(self) -> dict[str, Any]:
+        """强制重新并发探测硬件编码器并刷新缓存。"""
+        hw = detect_hardware(force=True)
+        self._hardware_info = hw
+        return hw
+
+    def pick_files(self) -> dict[str, Any]:
+        """弹出原生多选文件对话框并导入所选视频。"""
+        if self._window is None:
+            return {"added": [], "errors": ["窗口未就绪"]}
+
+        dialog_type = (
+            webview.FileDialog.OPEN
+            if hasattr(webview, "FileDialog")
+            else webview.OPEN_DIALOG
+        )
+        file_types = (
+            "视频文件 (*.mp4;*.mkv;*.mov;*.avi;*.webm;*.flv;*.ts;*.m2ts;*.wmv;*.m4v)",
+            "所有文件 (*.*)",
+        )
+        selected = self._window.create_file_dialog(
+            dialog_type,
+            allow_multiple=True,
+            file_types=file_types,
+        )
+        if not selected:
+            return {"added": [], "errors": []}
+        return self.add_files(list(selected))
+
+    def pick_output_dir(self) -> dict[str, Any]:
+        """弹出原生目录选择对话框。"""
+        if self._window is None:
+            return {"path": None}
+
+        dialog_type = (
+            webview.FileDialog.FOLDER
+            if hasattr(webview, "FileDialog")
+            else webview.FOLDER_DIALOG
+        )
+        selected = self._window.create_file_dialog(dialog_type)
+        if not selected:
+            return {"path": None}
+        path = selected[0] if isinstance(selected, (list, tuple)) else str(selected)
+        return {"path": path}
+
+    def add_files(self, paths: list[str]) -> dict[str, Any]:
+        """通过 ffprobe 解析文件路径列表并加入压制队列。"""
+        added: list[dict[str, Any]] = []
+        errors: list[str] = []
+
+        with self._lock:
+            existing_pending = {
+                t.media.path.lower()
+                for t in self._tasks
+                if t.status in ("pending", "running")
+            }
+
+        for raw_path in paths:
+            if not raw_path:
+                continue
+            p = Path(raw_path)
+            if not p.is_file():
+                errors.append(f"跳过非文件项: {raw_path}")
+                continue
+            resolved_str = str(p.resolve())
+            if resolved_str.lower() in existing_pending:
+                continue
+            try:
+                media = probe_media(resolved_str)
+            except Exception as exc:
+                errors.append(f"{p.name}: {exc}")
+                continue
+
+            task = QueueTask(id=uuid.uuid4().hex[:10], media=media)
+            with self._lock:
+                self._tasks.append(task)
+                existing_pending.add(resolved_str.lower())
+            added.append(task.to_dict())
+
+        if added or errors:
+            self._emit(
+                "queue_updated",
+                {
+                    "tasks": self._snapshot_tasks(),
+                    "queue_running": self._queue_running,
+                    "added_ids": [a["id"] for a in added],
+                    "errors": errors,
+                },
+            )
+        return {"added": added, "errors": errors}
+
+    def handle_dropped_files(self, paths: list[str]) -> dict[str, Any]:
+        """由原生 DOM drop 事件调用，导入拖入的视频文件。"""
+        return self.add_files(paths)
+
+    def _snapshot_tasks(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [t.to_dict() for t in self._tasks]
+
+    def _find_task(self, task_id: str | None) -> QueueTask | None:
+        with self._lock:
+            if task_id:
+                for t in self._tasks:
+                    if t.id == task_id:
+                        return t
+            for t in self._tasks:
+                if t.status == "pending":
+                    return t
+            return self._tasks[0] if self._tasks else None
+
+    def preview_plan(self, task_id: str | None, options_dict: dict[str, Any]) -> dict[str, Any]:
+        """根据当前配置和选中任务（无任务时用 1 小时 10GB 虚拟样本）计算码率与命令预览。"""
+        fallback_enc = (self._hardware_info or {}).get("recommended_encoder", "libx265")
+        options = _build_options_from_dict(options_dict, fallback_enc)
+        task = self._find_task(task_id)
+
+        is_sample = False
+        if task is not None:
+            media = task.media
+        else:
+            is_sample = True
+            media = MediaInfo(
+                path=str(Path.home() / "Videos" / "sample_1h_10gb.mp4"),
+                filename="sample_1h_10gb.mp4",
+                file_size_bytes=10 * 1024 * 1024 * 1024,
+                file_size_mb=10240.0,
+                duration_sec=3600.0,
+                width=1920,
+                height=1080,
+                fps=60.0,
+                video_codec="h264",
+                video_bitrate_kbps=23000.0,
+                total_bitrate_kbps=23192.0,
+                pix_fmt="yuv420p",
+                audio_streams=[],
+            )
+
+        hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
+        plan = build_encode_plan(media, options, hw_scale_caps=hw_scale_caps)
+        res = plan.to_dict()
+        res["is_sample"] = is_sample
+        res["task_id"] = task.id if task else None
+        res["task_filename"] = media.filename
+        res["duration_sec"] = media.duration_sec
+        res["source_size_mb"] = media.file_size_mb
+        return res
+
+    def remove_task(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            is_current = self._current_task_id == task_id
+        if is_current:
+            self._runner.cancel()
+        with self._lock:
+            self._tasks = [t for t in self._tasks if t.id != task_id]
+        self._emit(
+            "queue_updated",
+            {"tasks": self._snapshot_tasks(), "queue_running": self._queue_running},
+        )
+        return {"ok": True}
+
+    def retry_task(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            for t in self._tasks:
+                if t.id == task_id and t.status in ("error", "cancelled", "done"):
+                    t.status = "pending"
+                    t.percent = 0.0
+                    t.speed = 0.0
+                    t.eta_sec = None
+                    t.current_size_mb = 0.0
+                    t.error_message = ""
+                    t.error_pct = None
+                    t.scale_mode = "none"
+                    t.scale_filter = ""
+                    t.fallback_notice = ""
+                    break
+        self._emit(
+            "queue_updated",
+            {"tasks": self._snapshot_tasks(), "queue_running": self._queue_running},
+        )
+        return {"ok": True}
+
+    def clear_finished(self) -> dict[str, Any]:
+        with self._lock:
+            self._tasks = [t for t in self._tasks if t.status in ("pending", "running")]
+        self._emit(
+            "queue_updated",
+            {"tasks": self._snapshot_tasks(), "queue_running": self._queue_running},
+        )
+        return {"ok": True}
+
+    def reveal_file(self, file_path: str) -> dict[str, Any]:
+        """在 Windows 文件资源管理器中定位并选中指定文件。"""
+        p = Path(file_path)
+        if not p.exists():
+            return {"ok": False, "error": "文件不存在"}
+        try:
+            if os.name == "nt":
+                subprocess.Popen(["explorer", f"/select,{p}"])
+            else:
+                subprocess.Popen(["xdg-open", str(p.parent)])
+            return {"ok": True}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def start_queue(
+        self,
+        options_dict: dict[str, Any],
+        custom_command: str | None = None,
+        selected_task_id: str | None = None,
+    ) -> dict[str, Any]:
+        """启动后台队列顺序压制。"""
+        with self._lock:
+            if self._queue_running:
+                return {"ok": False, "error": "压制队列正在运行中。"}
+            pending = [t for t in self._tasks if t.status == "pending"]
+            if not pending:
+                return {"ok": False, "error": "队列中没有待压制的视频任务。"}
+            self._queue_running = True
+            self._abort_requested = False
+
+        fallback_enc = (self._hardware_info or {}).get("recommended_encoder", "libx265")
+        options = _build_options_from_dict(options_dict, fallback_enc)
+        self.save_preferences(options_dict)
+
+        custom_cmd_str = (custom_command or "").strip() or None
+
+        self._worker_thread = threading.Thread(
+            target=self._run_queue_worker,
+            args=(options, custom_cmd_str, selected_task_id),
+            daemon=True,
+        )
+        self._worker_thread.start()
+        self._emit(
+            "queue_updated",
+            {"tasks": self._snapshot_tasks(), "queue_running": True},
+        )
+        return {"ok": True}
+
+    def _run_queue_worker(
+        self,
+        options: EncodeOptions,
+        custom_command: str | None,
+        selected_task_id: str | None,
+    ) -> None:
+        custom_used = False
+        try:
+            while True:
+                with self._lock:
+                    if self._abort_requested:
+                        break
+                    task = next((t for t in self._tasks if t.status == "pending"), None)
+                    if task is None:
+                        break
+                    task.status = "running"
+                    task.percent = 0.0
+                    task.speed = 0.0
+                    task.eta_sec = None
+                    task.current_size_mb = 0.0
+                    task.error_message = ""
+                    task.fallback_notice = ""
+                    self._current_task_id = task.id
+
+                hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
+                plan = build_encode_plan(task.media, options, hw_scale_caps=hw_scale_caps)
+                use_custom = (
+                    custom_command is not None
+                    and not custom_used
+                    and (selected_task_id is None or task.id == selected_task_id)
+                )
+
+                fallback_cmd: list[str] | None = None
+                if use_custom:
+                    try:
+                        cmd = _parse_custom_command(custom_command)
+                        output_path = cmd[-1]
+                        custom_used = True
+                    except ValueError as exc:
+                        with self._lock:
+                            task.status = "error"
+                            task.error_message = str(exc)
+                            self._current_task_id = None
+                        self._emit(
+                            "queue_updated",
+                            {"tasks": self._snapshot_tasks(), "queue_running": True},
+                        )
+                        continue
+                else:
+                    if not plan.is_valid:
+                        with self._lock:
+                            task.status = "error"
+                            task.error_message = "；".join(plan.errors)
+                            self._current_task_id = None
+                        self._emit(
+                            "queue_updated",
+                            {"tasks": self._snapshot_tasks(), "queue_running": True},
+                        )
+                        continue
+                    cmd = plan.command
+                    output_path = plan.output_path
+                    fallback_cmd = plan.fallback_command or None
+
+                with self._lock:
+                    task.output_path = output_path
+                    task.target_size_mb = plan.target_size_mb
+                    task.command_used = subprocess.list2cmdline(cmd)
+                    task.scale_mode = "none" if use_custom else plan.scale_mode
+                    task.scale_filter = "" if use_custom else plan.scale_filter
+
+                self._emit(
+                    "queue_updated",
+                    {"tasks": self._snapshot_tasks(), "queue_running": True},
+                )
+
+                def _on_progress(p: ProgressInfo, tid: str = task.id) -> None:
+                    with self._lock:
+                        for item in self._tasks:
+                            if item.id == tid:
+                                item.percent = p.percent
+                                item.speed = p.speed
+                                item.eta_sec = p.eta_sec
+                                item.current_size_mb = p.total_size_mb
+                                break
+                    self._emit(
+                        "task_progress",
+                        {
+                            "task_id": tid,
+                            "percent": p.percent,
+                            "speed": p.speed,
+                            "eta_sec": p.eta_sec,
+                            "current_size_mb": p.total_size_mb,
+                            "status": p.status,
+                        },
+                    )
+
+                def _on_fallback(notice: str, tid: str = task.id, fb_cmd: list[str] | None = fallback_cmd) -> None:
+                    with self._lock:
+                        for item in self._tasks:
+                            if item.id == tid:
+                                item.scale_mode = "software"
+                                item.fallback_notice = notice
+                                if fb_cmd:
+                                    item.command_used = subprocess.list2cmdline(fb_cmd)
+                                break
+                    self._emit("task_notice", {"task_id": tid, "message": notice})
+                    self._emit(
+                        "queue_updated",
+                        {"tasks": self._snapshot_tasks(), "queue_running": True},
+                    )
+
+                result = self._runner.run(
+                    command=cmd,
+                    duration_sec=task.media.duration_sec,
+                    output_path=output_path,
+                    on_progress=_on_progress,
+                    throttle_ms=300,
+                    fallback_command=fallback_cmd,
+                    on_fallback=_on_fallback,
+                )
+
+                with self._lock:
+                    task.elapsed_sec = result.elapsed_sec
+                    task.avg_speed = result.avg_speed
+                    task.output_size_mb = result.output_size_mb
+                    if result.cancelled:
+                        task.status = "cancelled"
+                        task.error_message = "已取消"
+                    elif result.success:
+                        task.status = "done"
+                        task.percent = 100.0
+                        task.eta_sec = 0.0
+                        if task.target_size_mb and task.target_size_mb > 0:
+                            task.error_pct = round(
+                                ((result.output_size_mb - task.target_size_mb) / task.target_size_mb) * 100.0,
+                                2,
+                            )
+                    else:
+                        task.status = "error"
+                        task.error_message = result.error_message
+                    self._current_task_id = None
+
+                self._emit(
+                    "queue_updated",
+                    {"tasks": self._snapshot_tasks(), "queue_running": True},
+                )
+        finally:
+            with self._lock:
+                self._queue_running = False
+                self._current_task_id = None
+                aborted = self._abort_requested
+                self._abort_requested = False
+
+            self._emit(
+                "queue_finished",
+                {
+                    "tasks": self._snapshot_tasks(),
+                    "queue_running": False,
+                    "aborted": aborted,
+                },
+            )
+
+    def cancel_task(self, task_id: str) -> dict[str, Any]:
+        """取消单个任务：若正在执行则中止 FFmpeg 进程，若在排队则直接标记取消。"""
+        with self._lock:
+            is_current = self._current_task_id == task_id
+            if not is_current:
+                for t in self._tasks:
+                    if t.id == task_id and t.status == "pending":
+                        t.status = "cancelled"
+                        t.error_message = "已取消"
+                        break
+        if is_current:
+            self._runner.cancel()
+        else:
+            self._emit(
+                "queue_updated",
+                {"tasks": self._snapshot_tasks(), "queue_running": self._queue_running},
+            )
+        return {"ok": True}
+
+    def abort_all(self) -> dict[str, Any]:
+        """中止当前任务并停止整个队列（窗口关闭时亦调用此方法确保无残留 ffmpeg.exe）。"""
+        with self._lock:
+            self._abort_requested = True
+        cancelled = self._runner.cancel()
+        return {"ok": True, "cancelled_running": cancelled}

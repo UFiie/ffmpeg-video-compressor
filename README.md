@@ -1,0 +1,77 @@
+# Video Compressor (v1.1)
+
+一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
+
+![Video Compressor v1.1 主界面](docs/screenshot.png)
+
+## 核心特性
+
+- **多品牌硬件编码自动适配（0.1s 并发自检）**
+  - 不依赖注册表/WMI 猜显卡型号，直接并发执行 0.1 秒虚拟帧实测，自动识别本机可用的 **NVIDIA NVENC**、**AMD AMF**、**Intel QSV** 及 CPU 兜底编码器（`libx265` / `libx264`）。
+  - 同时实测各阵营硬件缩放滤镜（`scale_cuda` / `scale_qsv` / `vpp_qsv` / `vpp_amf`），结果按主机名（`hostname`）缓存至同级 `config.json`，U 盘跨电脑使用互不冲突。
+- **精准控体积码率反推**
+  - 根据视频时长、目标体积与音轨码率自动反推视频目标码率，实测体积误差稳定在 **+0% ~ -6%** 区间。
+  - **智能音频策略**：原音轨为 AAC / Opus 且码率 ≤ 256 kbps 时直接无损 `-c:a copy`，否则自动转码 AAC 192k。
+  - 内置低码率预警（`< 500 kbps`）与目标体积校验，防止画质崩坏或无效压制。
+- **全硬件解码 + 缩放零拷贝管线（v1.1 新增）**
+  - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (d3d11va + vpp_amf)` 全硬件零拷贝链路，4K → 1080p 相比软件缩放实测提速 **40%+**。
+  - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
+  - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
+- **现代暗色桌面交互与透明命令预览**
+  - 支持全窗口原生拖拽导入（直接读取 `pywebviewFullPath`，不触发浏览器内存复制）与多文件批量队列。
+  - 实时展示进度条、编码倍速、ETA 预计剩余时间与已生成体积；支持单任务取消、全部中止及关闭窗口自动清理子进程，杜绝残留 `ffmpeg.exe`。
+  - 底部提供可折叠 FFmpeg 命令行实时预览，支持一键复制与开启「手动微调命令」后直接执行。
+
+## 实测参考数据（Intel Core 5 220H / Xe-LP）
+
+| 测试场景 | 管线模式 | 输出分辨率 | 目标 / 实际体积 | 编码倍速 |
+| --- | --- | --- | --- | --- |
+| 1080p 常规压制（15s） | `hevc_qsv` 目标体积模式 | `1920×1080` | 10.00 MB / 9.88 MB (**-1.20%**) | **2.85x** |
+| 4K → 1080p 缩放压制（5s） | 全硬件零拷贝 (`scale_qsv`) | `1920×1080` | 4.00 MB / 3.88 MB (**-3.00%**) | **2.03x** (+41% vs 软缩 1.44x) |
+| 竖屏 4K → 1080p（5s） | 全硬件零拷贝 (`scale_qsv`) | `1080×1920` | 4.00 MB / 3.91 MB | **1.95x** |
+
+## 目录结构
+
+```text
+video-compressor/
+├── bin/                    # 放置便携版 ffmpeg.exe / ffprobe.exe（为空时自动回退系统 PATH）
+├── docs/
+│   └── screenshot.png      # 软件界面截图
+├── src/
+│   ├── main.py             # PyWebView 桌面入口、原生文件拖放与退出清理
+│   ├── api/
+│   │   └── bridge.py       # 前后端桥接 API 与后台队列调度引擎
+│   ├── core/
+│   │   ├── hardware.py     # 并发硬件编码器 & 硬件缩放探测与按主机名缓存
+│   │   ├── probe.py        # ffprobe 视频元数据与旋转方向解析
+│   │   ├── planner.py      # 目标体积码率反推、智能分辨率计算与全硬件管线拼装
+│   │   └── runner.py       # FFmpeg 子进程管理、进度流解析、失败回退与安全中止
+│   └── ui/                 # 纯 HTML5 / CSS3 / Vanilla JS 暗色极简前端（零 CDN 依赖）
+├── build.py                # PyInstaller --onedir --noconsole 绿色便携版一键打包脚本
+├── test_stage1.py          # 核心后端命令行端到端验证脚本
+└── requirements.txt
+```
+
+## 快速开始
+
+### 1. 环境准备（源码运行）
+- Windows 10 / 11 (x64)
+- Python 3.11+
+- 系统 PATH 已配置 `ffmpeg` / `ffprobe`，或将 `ffmpeg.exe` 与 `ffprobe.exe` 放入项目 `bin/` 目录
+
+```powershell
+py -m pip install -r requirements.txt
+py -m src.main
+```
+
+### 2. 命令行端到端自测
+```powershell
+py test_stage1.py [可选本地视频路径] [--target-mb 10]
+```
+
+### 3. 打包 Windows 绿色便携版
+```powershell
+py -m pip install pyinstaller
+py build.py --zip
+```
+打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.1-win64-portable.zip`。

@@ -1,0 +1,438 @@
+"""精准控体积码率反推、智能分辨率计算与全硬件零拷贝管线命令生成器。"""
+
+from __future__ import annotations
+
+import subprocess
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import resolve_binary
+from .probe import MediaInfo
+
+SMART_COPY_AUDIO_CODECS = {"aac", "opus"}
+SMART_COPY_MAX_KBPS = 256.0
+DEFAULT_TRANSCODE_AUDIO_KBPS = 192.0
+CONTAINER_OVERHEAD_FACTOR = 0.96
+MIN_SAFE_VIDEO_KBPS = 500.0
+
+RESOLUTION_LIMITS: dict[str, int] = {
+    "1080p": 1080,
+    "720p": 720,
+    "480p": 480,
+}
+
+
+@dataclass
+class EncodeOptions:
+    encoder: str
+    mode: str = "target_size"  # "target_size" | "quality"
+    target_size_mb: float | None = None
+    quality: int = 24
+    audio_mode: str = "smart"  # "smart" | "copy" | "aac_192" | "aac_128"
+    resolution: str = "original"  # "original" | "1080p" | "720p"
+    max_fps: int | None = None  # None | 60 | 30
+    output_dir: str | None = None
+    output_ext: str = ".mp4"
+    enable_hw_scale: bool = True
+
+
+@dataclass
+class EncodePlan:
+    input_path: str
+    output_path: str
+    encoder: str
+    vendor: str
+    mode: str
+    target_size_mb: float | None
+    target_video_kbps: int | None
+    audio_strategy: str
+    audio_kbps: float
+    command: list[str]
+    command_preview: str
+    target_resolution: list[int] | None = None
+    scale_mode: str = "none"  # "hardware" | "software" | "none"
+    scale_filter: str = ""
+    fallback_command: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def is_valid(self) -> bool:
+        return len(self.errors) == 0
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["is_valid"] = self.is_valid
+        return data
+
+
+def get_encoder_vendor(encoder: str) -> str:
+    if encoder.endswith("_nvenc"):
+        return "nvenc"
+    if encoder.endswith("_amf"):
+        return "amf"
+    if encoder.endswith("_qsv"):
+        return "qsv"
+    return "cpu"
+
+
+def _round_even(value: float) -> int:
+    """取最接近的偶数像素（下限 2）。"""
+    return max(2, int(round(value / 2.0)) * 2)
+
+
+def _parse_resolution_limit(resolution: str | int | None) -> int | None:
+    if resolution is None:
+        return None
+    if isinstance(resolution, int):
+        return resolution if resolution > 0 else None
+    key = str(resolution).strip().lower()
+    if not key or key == "original":
+        return None
+    if key in RESOLUTION_LIMITS:
+        return RESOLUTION_LIMITS[key]
+    digits = key.rstrip("p")
+    return int(digits) if digits.isdigit() and int(digits) > 0 else None
+
+
+def compute_target_resolution(
+    width: int,
+    height: int,
+    rotation: int = 0,
+    resolution: str | int | None = "original",
+) -> tuple[int, int] | None:
+    """结合旋转方向按短边计算精确偶数目标分辨率，并严格遵循只降不升。"""
+    limit = _parse_resolution_limit(resolution)
+    if limit is None or width <= 0 or height <= 0:
+        return None
+
+    is_rotated = abs(int(rotation)) % 180 == 90
+    disp_w, disp_h = (height, width) if is_rotated else (width, height)
+
+    # 只降不升：原视频短边已 <= 目标值则直接跳过缩放
+    if min(disp_w, disp_h) <= limit:
+        return None
+
+    if disp_w >= disp_h:
+        # 横屏：以目标值限制高度
+        target_h = _round_even(limit)
+        target_w = _round_even(disp_w * (target_h / disp_h))
+    else:
+        # 竖屏：以目标值限制宽度
+        target_w = _round_even(limit)
+        target_h = _round_even(disp_h * (target_w / disp_w))
+
+    return target_w, target_h
+
+
+def _plan_audio(media: MediaInfo, audio_mode: str) -> tuple[list[str], float, str]:
+    """根据原音轨与音频策略，生成 FFmpeg 音频参数和估算音频码率。"""
+    if not media.has_audio:
+        return ["-an"], 0.0, "no_audio"
+
+    primary = media.primary_audio
+    assert primary is not None
+
+    if audio_mode == "copy":
+        est_kbps = primary.bitrate_kbps if primary.bitrate_kbps > 0 else 128.0
+        return ["-c:a", "copy"], est_kbps, f"copy ({primary.codec}, {est_kbps:.0f}k)"
+
+    if audio_mode == "aac_128":
+        return ["-c:a", "aac", "-b:a", "128k"], 128.0, "transcode (aac 128k)"
+
+    if audio_mode == "aac_192":
+        return ["-c:a", "aac", "-b:a", "192k"], DEFAULT_TRANSCODE_AUDIO_KBPS, "transcode (aac 192k)"
+
+    # 默认 smart 模式：AAC/Opus 且码率 <= 256kbps 直接 copy，否则转码 AAC 192k
+    if (
+        primary.codec in SMART_COPY_AUDIO_CODECS
+        and 0 < primary.bitrate_kbps <= SMART_COPY_MAX_KBPS
+    ):
+        return (
+            ["-c:a", "copy"],
+            primary.bitrate_kbps,
+            f"smart_copy ({primary.codec}, {primary.bitrate_kbps:.0f}k)",
+        )
+
+    return (
+        ["-c:a", "aac", "-b:a", "192k"],
+        DEFAULT_TRANSCODE_AUDIO_KBPS,
+        f"smart_transcode ({primary.codec or 'unknown'} -> aac 192k)",
+    )
+
+
+def _build_video_args(
+    encoder: str,
+    vendor: str,
+    mode: str,
+    target_video_kbps: int | None,
+    quality: int,
+    hw_zero_copy: bool = False,
+) -> list[str]:
+    """生成 NVENC / AMF / QSV / CPU 四个阵营的视频编码参数。"""
+    if mode == "target_size":
+        assert target_video_kbps is not None
+        v = max(1, int(target_video_kbps))
+        maxrate = max(v + 1, int(round(v * 1.3)))
+        bufsize = max(maxrate, int(round(v * 2.0)))
+
+        if vendor == "nvenc":
+            return [
+                "-c:v", encoder,
+                "-rc", "vbr",
+                "-b:v", f"{v}k",
+                "-maxrate", f"{maxrate}k",
+                "-bufsize", f"{bufsize}k",
+                "-multipass", "fullres",
+                "-preset", "p5",
+            ]
+        if vendor == "amf":
+            return [
+                "-c:v", encoder,
+                "-rc", "vbr_peak",
+                "-b:v", f"{v}k",
+                "-maxrate", f"{maxrate}k",
+                "-quality", "balanced",
+                "-vbaq", "1",
+            ]
+        if vendor == "qsv":
+            args = ["-c:v", encoder]
+            # 零拷贝硬件管线下帧已位于 QSV 表面，不强行指定软件像素格式 nv12
+            if not hw_zero_copy:
+                args.extend(["-pix_fmt", "nv12"])
+            args.extend([
+                "-b:v", f"{v}k",
+                "-maxrate", f"{maxrate}k",
+                "-preset", "medium",
+                "-look_ahead", "1",
+            ])
+            return args
+        # CPU 兜底 (libx265 / libx264)
+        return [
+            "-c:v", encoder,
+            "-b:v", f"{v}k",
+            "-maxrate", f"{maxrate}k",
+            "-preset", "medium",
+        ]
+
+    # quality 模式（画质优先）
+    q = int(quality)
+    if vendor == "nvenc":
+        return ["-c:v", encoder, "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-preset", "p5"]
+    if vendor == "amf":
+        return [
+            "-c:v", encoder,
+            "-rc", "cqp",
+            "-qp_i", str(q),
+            "-qp_p", str(q),
+            "-quality", "balanced",
+        ]
+    if vendor == "qsv":
+        args = ["-c:v", encoder]
+        if not hw_zero_copy:
+            args.extend(["-pix_fmt", "nv12"])
+        args.extend(["-global_quality", str(q), "-preset", "medium"])
+        return args
+    return ["-c:v", encoder, "-crf", str(q), "-preset", "medium"]
+
+
+def _build_hw_scale_pipeline(
+    vendor: str,
+    target_w: int,
+    target_h: int,
+    hw_scale_caps: dict[str, Any] | None,
+) -> tuple[list[str], str] | None:
+    """若当前阵营支持全硬件缩放，返回 (input_pre_args, vf_expr)，否则返回 None。"""
+    if not hw_scale_caps or vendor not in ("nvenc", "qsv", "amf"):
+        return None
+
+    cap = hw_scale_caps.get(vendor)
+    if not isinstance(cap, dict) or not cap.get("available"):
+        return None
+
+    flt = str(cap.get("filter") or "")
+    if vendor == "nvenc" and flt == "scale_cuda":
+        return (
+            ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+            f"scale_cuda={target_w}:{target_h}",
+        )
+    if vendor == "qsv" and flt in ("scale_qsv", "vpp_qsv"):
+        return (
+            ["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"],
+            f"{flt}=w={target_w}:h={target_h}",
+        )
+    if vendor == "amf" and flt == "vpp_amf":
+        return (
+            ["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"],
+            f"vpp_amf=w={target_w}:h={target_h}",
+        )
+    return None
+
+
+def _assemble_command(
+    ffmpeg_bin: str,
+    media: MediaInfo,
+    output_path: Path,
+    options: EncodeOptions,
+    vendor: str,
+    target_video_kbps: int | None,
+    audio_args: list[str],
+    pre_input_args: list[str],
+    vf_expr: str,
+    hw_zero_copy: bool,
+) -> list[str]:
+    cmd: list[str] = [ffmpeg_bin, "-hide_banner", *pre_input_args, "-i", media.path]
+
+    if vf_expr:
+        cmd.extend(["-vf", vf_expr])
+
+    if options.max_fps and media.fps > options.max_fps:
+        cmd.extend(["-r", str(int(options.max_fps))])
+
+    cmd.extend(
+        _build_video_args(
+            encoder=options.encoder,
+            vendor=vendor,
+            mode=options.mode,
+            target_video_kbps=target_video_kbps,
+            quality=options.quality,
+            hw_zero_copy=hw_zero_copy,
+        )
+    )
+    cmd.extend(audio_args)
+    if output_path.suffix.lower() == ".mp4":
+        cmd.extend(["-movflags", "+faststart"])
+    cmd.append(str(output_path))
+    return cmd
+
+
+def _build_output_path(media: MediaInfo, output_dir: str | None, output_ext: str) -> Path:
+    src = Path(media.path)
+    out_dir = Path(output_dir).resolve() if output_dir else src.parent
+    ext = output_ext if output_ext.startswith(".") else f".{output_ext}"
+    return out_dir / f"{src.stem}_compressed{ext.lower()}"
+
+
+def build_encode_plan(
+    media: MediaInfo,
+    options: EncodeOptions,
+    ffmpeg_path: str | None = None,
+    hw_scale_caps: dict[str, Any] | None = None,
+) -> EncodePlan:
+    """根据视频元数据与用户配置，反推码率、计算分辨率并生成完整 FFmpeg 命令及回退命令。"""
+    ffmpeg_bin = ffmpeg_path or resolve_binary("ffmpeg")
+    vendor = get_encoder_vendor(options.encoder)
+    warnings: list[str] = []
+    errors: list[str] = []
+
+    audio_args, audio_kbps, audio_strategy = _plan_audio(media, options.audio_mode)
+    target_video_kbps: int | None = None
+
+    if options.mode == "target_size":
+        if options.target_size_mb is None or options.target_size_mb <= 0:
+            errors.append("目标体积必须大于 0 MB。")
+        else:
+            if options.target_size_mb >= media.file_size_mb:
+                warnings.append(
+                    f"目标体积（{options.target_size_mb:.2f} MB）大于或等于原文件体积（{media.file_size_mb:.2f} MB），无需压制。"
+                )
+
+            raw_video_kbps = (
+                (options.target_size_mb * 8192.0 / media.duration_sec) * CONTAINER_OVERHEAD_FACTOR
+                - audio_kbps
+            )
+
+            if raw_video_kbps <= 0:
+                errors.append(
+                    f"目标体积过小：扣除音频码率（{audio_kbps:.0f} kbps）后可用视频码率为 {raw_video_kbps:.0f} kbps，无法压制。"
+                )
+            else:
+                target_video_kbps = int(round(raw_video_kbps))
+                if target_video_kbps < MIN_SAFE_VIDEO_KBPS:
+                    warnings.append(
+                        f"反推视频码率较低（{target_video_kbps} kbps < 500 kbps），画质可能严重劣化，建议调大目标体积或降低分辨率。"
+                    )
+    elif options.mode != "quality":
+        errors.append(f"不支持的压制模式: {options.mode}")
+
+    output_path = _build_output_path(media, options.output_dir, options.output_ext)
+    target_res = compute_target_resolution(
+        width=media.width,
+        height=media.height,
+        rotation=media.rotation,
+        resolution=options.resolution,
+    )
+
+    scale_mode = "none"
+    scale_filter = ""
+    pre_input_args: list[str] = []
+    hw_zero_copy = False
+    fallback_cmd: list[str] = []
+
+    if target_res is not None:
+        target_w, target_h = target_res
+        sw_vf = f"scale={target_w}:{target_h}:flags=lanczos"
+        hw_pipeline = (
+            _build_hw_scale_pipeline(vendor, target_w, target_h, hw_scale_caps)
+            if options.enable_hw_scale
+            else None
+        )
+        if hw_pipeline is not None:
+            pre_input_args, scale_filter = hw_pipeline
+            scale_mode = "hardware"
+            hw_zero_copy = True
+        else:
+            scale_filter = sw_vf
+            scale_mode = "software"
+
+    cmd: list[str] = []
+    if not errors:
+        cmd = _assemble_command(
+            ffmpeg_bin=ffmpeg_bin,
+            media=media,
+            output_path=output_path,
+            options=options,
+            vendor=vendor,
+            target_video_kbps=target_video_kbps,
+            audio_args=audio_args,
+            pre_input_args=pre_input_args,
+            vf_expr=scale_filter,
+            hw_zero_copy=hw_zero_copy,
+        )
+        # 若主命令走全硬件零拷贝缩放，预生成软件缩放回退命令供 runner 无缝兜底
+        if scale_mode == "hardware" and target_res is not None:
+            fallback_cmd = _assemble_command(
+                ffmpeg_bin=ffmpeg_bin,
+                media=media,
+                output_path=output_path,
+                options=options,
+                vendor=vendor,
+                target_video_kbps=target_video_kbps,
+                audio_args=audio_args,
+                pre_input_args=[],
+                vf_expr=f"scale={target_res[0]}:{target_res[1]}:flags=lanczos",
+                hw_zero_copy=False,
+            )
+
+    preview = subprocess.list2cmdline(cmd) if cmd else ""
+
+    return EncodePlan(
+        input_path=media.path,
+        output_path=str(output_path),
+        encoder=options.encoder,
+        vendor=vendor,
+        mode=options.mode,
+        target_size_mb=options.target_size_mb,
+        target_video_kbps=target_video_kbps,
+        audio_strategy=audio_strategy,
+        audio_kbps=audio_kbps,
+        command=cmd,
+        command_preview=preview,
+        target_resolution=list(target_res) if target_res is not None else None,
+        scale_mode=scale_mode,
+        scale_filter=scale_filter,
+        fallback_command=fallback_cmd,
+        warnings=warnings,
+        errors=errors,
+    )

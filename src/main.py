@@ -1,0 +1,107 @@
+"""程序入口：创建 PyWebView 窗口、绑定原生文件拖放与退出清理。"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+# 支持直接运行 `py src/main.py` 或 `py -m src.main`
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+import webview
+from webview.dom import DOMEventHandler
+
+from src.api.bridge import AppBridge
+from src.core import get_project_root
+
+
+def _resolve_ui_index() -> Path:
+    """定位前端入口 HTML（兼容源码运行与 PyInstaller --onedir）。"""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidate = Path(meipass) / "src" / "ui" / "index.html"
+            if candidate.is_file():
+                return candidate
+        return get_project_root() / "src" / "ui" / "index.html"
+    return Path(__file__).resolve().parent / "ui" / "index.html"
+
+
+def _bind_native_drag_and_drop(window: webview.Window, bridge: AppBridge) -> None:
+    """绑定 PyWebView 原生 DOM 拖放事件，读取 pywebviewFullPath 避免浏览器内存复制。"""
+
+    def _set_drop_active(active: bool) -> None:
+        try:
+            window.evaluate_js(
+                f"window.__setDropOverlay && window.__setDropOverlay({json.dumps(active)})"
+            )
+        except Exception:
+            pass
+
+    def on_drag_enter(e: dict[str, Any]) -> None:
+        _set_drop_active(True)
+
+    def on_drag_over(e: dict[str, Any]) -> None:
+        pass
+
+    def on_drag_leave(e: dict[str, Any]) -> None:
+        # 仅在离开文档外围时关闭高亮
+        if e.get("clientX", 1) <= 0 or e.get("clientY", 1) <= 0:
+            _set_drop_active(False)
+
+    def on_drop(e: dict[str, Any]) -> None:
+        _set_drop_active(False)
+        files = (e.get("dataTransfer") or {}).get("files") or []
+        paths = [
+            f["pywebviewFullPath"]
+            for f in files
+            if isinstance(f, dict) and f.get("pywebviewFullPath")
+        ]
+        if paths:
+            bridge.handle_dropped_files(paths)
+
+    doc = window.dom.document
+    doc.events.dragenter += DOMEventHandler(on_drag_enter, prevent_default=True)
+    doc.events.dragover += DOMEventHandler(on_drag_over, prevent_default=True)
+    doc.events.dragleave += DOMEventHandler(on_drag_leave, prevent_default=False)
+    doc.events.drop += DOMEventHandler(on_drop, prevent_default=True, stop_propagation=True)
+
+
+def main() -> None:
+    ui_index = _resolve_ui_index()
+    if not ui_index.is_file():
+        raise FileNotFoundError(f"未找到前端入口文件: {ui_index}")
+
+    bridge = AppBridge()
+    window = webview.create_window(
+        title="Video Compressor v1.1 — 硬件加速视频精准压制",
+        url=str(ui_index),
+        js_api=bridge,
+        width=1180,
+        height=760,
+        min_size=(940, 620),
+        background_color="#0d1016",
+        text_select=True,
+    )
+    assert window is not None
+    bridge.attach_window(window)
+
+    def on_loaded() -> None:
+        _bind_native_drag_and_drop(window, bridge)
+
+    def on_closing() -> bool:
+        bridge.abort_all()
+        return True
+
+    window.events.loaded += on_loaded
+    window.events.closing += on_closing
+
+    webview.start(debug=False)
+
+
+if __name__ == "__main__":
+    main()

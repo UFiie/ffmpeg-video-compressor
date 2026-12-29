@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller build artifacts
+build/
+dist/
+
+# Bundled large binaries (keep bin/README.txt)
+bin/*.exe
+
+# Runtime config & temporary media samples
+config.json
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.ts
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
