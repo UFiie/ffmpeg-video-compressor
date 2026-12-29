@@ -78,7 +78,7 @@ def main() -> None:
 
     bridge = AppBridge()
     window = webview.create_window(
-        title="Video Compressor v1.3 — 硬件加速视频精准压制",
+        title="Video Compressor v1.4 — 硬件加速视频精准压制",
         url=str(ui_index),
         js_api=bridge,
         width=1180,

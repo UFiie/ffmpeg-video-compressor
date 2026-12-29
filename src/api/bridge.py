@@ -18,7 +18,7 @@ import webview
 from src.core import get_subprocess_kwargs, resolve_binary
 from src.core.hardware import detect_hardware, get_config_path
 from src.core.planner import EncodeOptions, build_encode_plan
-from src.core.probe import MediaInfo, probe_media
+from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
 from src.core.runner import FFmpegRunner, ProgressInfo
 
 VIDEO_EXTENSIONS = {
@@ -35,6 +35,7 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "max_fps": None,
     "audio_mode": "smart",
     "output_dir": "",
+    "output_ext": ".mp4",
     "encoder": "",
     "enable_hw_scale": True,
 }
@@ -118,6 +119,10 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
             max_fps = None
 
     output_dir = str(data.get("output_dir") or "").strip() or None
+    raw_ext = str(data.get("output_ext") or ".mp4").strip().lower()
+    if not raw_ext.startswith("."):
+        raw_ext = f".{raw_ext}"
+    output_ext = raw_ext if raw_ext in (".mp4", ".mkv") else ".mp4"
     enable_hw_scale = bool(data.get("enable_hw_scale", True))
 
     return EncodeOptions(
@@ -129,7 +134,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
         resolution=str(data.get("resolution") or "original"),
         max_fps=max_fps,
         output_dir=output_dir,
-        output_ext=".mp4",
+        output_ext=output_ext,
         enable_hw_scale=enable_hw_scale,
     )
 
@@ -368,17 +373,87 @@ class AppBridge:
                 video_bitrate_kbps=23000.0,
                 total_bitrate_kbps=23192.0,
                 pix_fmt="yuv420p",
-                audio_streams=[],
+                audio_streams=[
+                    AudioStreamInfo(
+                        index=1,
+                        codec="aac",
+                        bitrate_kbps=192.0,
+                        channels=2,
+                        sample_rate=48000,
+                    )
+                ],
             )
 
         hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
         plan = build_encode_plan(media, options, hw_scale_caps=hw_scale_caps)
         res = plan.to_dict()
+
+        src_container = Path(media.filename).suffix.lstrip(".").upper() or "MP4"
+        out_container = options.output_ext.lstrip(".").upper() or "MP4"
+        out_width = plan.target_resolution[0] if plan.target_resolution else media.display_width
+        out_height = plan.target_resolution[1] if plan.target_resolution else media.display_height
+        out_fps = (
+            float(options.max_fps)
+            if options.max_fps and media.fps > options.max_fps
+            else media.fps
+        )
+        if plan.encoder.startswith("hevc") or plan.encoder == "libx265":
+            out_codec = "HEVC"
+        elif plan.encoder.startswith("av1"):
+            out_codec = "AV1"
+        else:
+            out_codec = "H.264"
+
+        size_change_pct: float | None = None
+        if plan.mode == "target_size" and plan.target_size_mb and media.file_size_mb > 0:
+            size_change_pct = round(
+                ((plan.target_size_mb - media.file_size_mb) / media.file_size_mb) * 100.0,
+                1,
+            )
+
+        primary_audio = media.primary_audio
+        if primary_audio is not None:
+            ch_txt = f" · {primary_audio.channels}ch" if primary_audio.channels > 0 else ""
+            br_txt = f" {round(primary_audio.bitrate_kbps)}k" if primary_audio.bitrate_kbps > 0 else ""
+            src_audio_summary = f"{(primary_audio.codec or 'AUDIO').upper()}{br_txt}{ch_txt}"
+        else:
+            src_audio_summary = "无音轨"
+
         res["is_sample"] = is_sample
         res["task_id"] = task.id if task else None
         res["task_filename"] = media.filename
         res["duration_sec"] = media.duration_sec
         res["source_size_mb"] = media.file_size_mb
+        res["source"] = {
+            "filename": media.filename,
+            "container": src_container,
+            "file_size_mb": media.file_size_mb,
+            "duration_sec": media.duration_sec,
+            "width": media.display_width,
+            "height": media.display_height,
+            "fps": media.fps,
+            "video_codec": (media.video_codec or "--").upper(),
+            "video_bitrate_kbps": media.video_bitrate_kbps,
+            "audio_summary": src_audio_summary,
+            "has_audio": media.has_audio,
+        }
+        res["projected"] = {
+            "container": out_container,
+            "output_ext": options.output_ext,
+            "width": out_width,
+            "height": out_height,
+            "fps": out_fps,
+            "video_codec": out_codec,
+            "encoder": plan.encoder,
+            "quality": options.quality,
+            "target_size_mb": plan.target_size_mb,
+            "size_change_pct": size_change_pct,
+            "target_video_kbps": plan.target_video_kbps,
+            "audio_strategy": plan.audio_strategy,
+            "audio_kbps": plan.audio_kbps,
+            "scale_mode": plan.scale_mode,
+            "scale_filter": plan.scale_filter,
+        }
         return res
 
     def remove_task(self, task_id: str) -> dict[str, Any]:

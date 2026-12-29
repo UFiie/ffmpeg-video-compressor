@@ -17,6 +17,8 @@ CONTAINER_OVERHEAD_FACTOR = 0.96
 MIN_SAFE_VIDEO_KBPS = 500.0
 
 RESOLUTION_LIMITS: dict[str, int] = {
+    "2160p": 2160,
+    "1440p": 1440,
     "1080p": 1080,
     "720p": 720,
     "480p": 480,
@@ -30,10 +32,10 @@ class EncodeOptions:
     target_size_mb: float | None = None
     quality: int = 24
     audio_mode: str = "smart"  # "smart" | "copy" | "aac_192" | "aac_128"
-    resolution: str = "original"  # "original" | "1080p" | "720p"
-    max_fps: int | None = None  # None | 60 | 30
+    resolution: str = "original"  # "original" | "2160p" | "1440p" | "1080p" | "720p"
+    max_fps: int | None = None  # None | 60 | 30 | 24
     output_dir: str | None = None
-    output_ext: str = ".mp4"
+    output_ext: str = ".mp4"  # ".mp4" | ".mkv"
     enable_hw_scale: bool = True
 
 

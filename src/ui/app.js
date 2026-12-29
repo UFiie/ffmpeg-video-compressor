@@ -17,6 +17,7 @@
       max_fps: "original",
       audio_mode: "smart",
       output_dir: "",
+      output_ext: ".mp4",
       enable_hw_scale: true,
     },
     manualCmdEnabled: false,
@@ -50,6 +51,34 @@
     if (mb == null || isNaN(mb)) return "--";
     if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
     return `${mb.toFixed(2)} MB`;
+  }
+
+  function formatBitrate(kbps) {
+    if (kbps == null || isNaN(kbps) || kbps <= 0) return "--";
+    if (kbps >= 1000) return `${(kbps / 1000).toFixed(2)} Mbps`;
+    return `${Math.round(kbps)} kbps`;
+  }
+
+  function formatFps(fps) {
+    if (!fps || isNaN(fps) || fps <= 0) return "--";
+    return Number.isInteger(fps) ? `${fps} fps` : `${Number(fps.toFixed(2))} fps`;
+  }
+
+  function formatAudioStrategyLabel(strategy) {
+    if (!strategy) return "--";
+    if (strategy === "no_audio") return "无音轨 (-an)";
+    if (strategy.startsWith("smart_copy")) {
+      const m = strategy.match(/\(.*,\s*(\d+k)\)/i);
+      return m ? `智能无损复制 ${m[1]}` : "智能无损复制";
+    }
+    if (strategy.startsWith("smart_transcode")) return "智能转码 AAC 192k";
+    if (strategy.startsWith("copy")) {
+      const m = strategy.match(/\(.*,\s*(\d+k)\)/i);
+      return m ? `原样复制 ${m[1]}` : "原样复制";
+    }
+    if (strategy.includes("aac 128k")) return "转码 AAC 128k";
+    if (strategy.includes("aac 192k")) return "转码 AAC 192k";
+    return strategy;
   }
 
   function escapeHtml(str) {
@@ -365,6 +394,7 @@
     $("resolution-select").value = o.resolution || "original";
     $("fps-select").value = o.max_fps ? String(o.max_fps) : "original";
     $("audio-select").value = o.audio_mode || "smart";
+    $("container-select").value = o.output_ext === ".mkv" ? ".mkv" : ".mp4";
     $("output-dir-input").value = o.output_dir || "";
     updateHwScaleControl();
   }
@@ -390,23 +420,124 @@
       ? "预览基准：1小时 10GB 样本"
       : `预览基准：${plan.task_filename}`;
 
+    const src = plan.source || {};
+    const proj = plan.projected || {};
+
+    // 表头：时长与容器格式
+    $("cmp-duration").textContent = formatDuration(src.duration_sec || plan.duration_sec);
+    $("cmp-src-container").textContent = src.container || "MP4";
+    if (proj.output_ext) {
+      $("container-select").value = proj.output_ext;
+    }
+
+    // 1. 文件体积
+    $("cmp-src-size").textContent = formatSize(src.file_size_mb ?? plan.source_size_mb);
+    const outSizeEl = $("cmp-out-size");
+    const deltaEl = $("cmp-size-delta");
     if (plan.mode === "target_size") {
-      if (plan.target_video_kbps != null && plan.target_video_kbps > 0) {
-        const mbps = (plan.target_video_kbps / 1000).toFixed(2);
-        $("calc-video-bitrate").textContent = `${mbps} Mbps (${plan.target_video_kbps} kbps)`;
-        if (plan.target_video_kbps < 500) {
-          $("calc-hint").textContent = "视频码率偏低，建议增大目标体积或下调输出分辨率。";
-        } else if (plan.target_video_kbps < 2500) {
-          $("calc-hint").textContent = "偏紧凑码率，适合 720p/1080p 常规画面。";
+      if (proj.target_size_mb != null && proj.target_size_mb > 0) {
+        outSizeEl.textContent = formatSize(proj.target_size_mb);
+        outSizeEl.className = "cmp-val-accent";
+        if (proj.size_change_pct != null) {
+          const pct = proj.size_change_pct;
+          deltaEl.textContent = pct < 0 ? `节省 ${Math.abs(pct).toFixed(0)}%` : `+${pct.toFixed(0)}%`;
+          deltaEl.className = `delta-chip ${pct < 0 ? "delta-chip-good" : "delta-chip-warn"}`;
         } else {
-          $("calc-hint").textContent = "码率充裕，硬件 HEVC 压制可保持良好观感。";
+          deltaEl.className = "delta-chip hidden";
         }
       } else {
-        $("calc-video-bitrate").textContent = "无效码率";
-        $("calc-hint").textContent = "请调大目标体积后再压制。";
+        outSizeEl.textContent = "无效体积";
+        outSizeEl.className = "cmp-val-accent cmp-val-err";
+        deltaEl.className = "delta-chip hidden";
       }
-      $("calc-audio-strategy").textContent = plan.audio_strategy || "--";
+    } else {
+      outSizeEl.textContent = `动态体积 (Q${proj.quality ?? state.options.quality})`;
+      outSizeEl.className = "cmp-val";
+      deltaEl.className = "delta-chip hidden";
     }
+
+    // 2. 视频编码与管线
+    $("cmp-src-codec").textContent = src.video_codec || "--";
+    $("cmp-out-codec").textContent = proj.video_codec || "--";
+    $("cmp-out-encoder").textContent = proj.encoder || plan.encoder || "--";
+    const pipePill = $("cmp-out-pipeline");
+    if (plan.scale_mode === "hardware") {
+      pipePill.textContent = "硬件缩放";
+      pipePill.className = "mini-pill mini-pill-hw";
+    } else if (plan.scale_mode === "hw_decode") {
+      pipePill.textContent = "硬件直通";
+      pipePill.className = "mini-pill mini-pill-hw";
+    } else if (plan.scale_mode === "software") {
+      pipePill.textContent = "软缩";
+      pipePill.className = "mini-pill mini-pill-sw";
+    } else {
+      pipePill.className = "mini-pill hidden";
+      pipePill.textContent = "";
+    }
+
+    // 3. 分辨率
+    const srcW = src.width || 0;
+    const srcH = src.height || 0;
+    const outW = proj.width || srcW;
+    const outH = proj.height || srcH;
+    $("cmp-src-res").textContent = srcW && srcH ? `${srcW}×${srcH}` : "--";
+    const outResEl = $("cmp-out-res");
+    const resChanged = srcW && srcH && (outW !== srcW || outH !== srcH);
+    const resLimited = state.options.resolution && state.options.resolution !== "original";
+    outResEl.textContent = outW && outH
+      ? (resChanged ? `缩放至 ${outW}×${outH}` : resLimited ? `保持 ${outW}×${outH}（只降不升）` : `保持 ${outW}×${outH}`)
+      : "--";
+    outResEl.className = `cmp-sub${resChanged ? " changed" : ""}`;
+
+    // 4. 帧率
+    const srcFps = src.fps || 0;
+    const outFps = proj.fps || srcFps;
+    $("cmp-src-fps").textContent = formatFps(srcFps);
+    const outFpsEl = $("cmp-out-fps");
+    const fpsChanged = srcFps > 0 && outFps > 0 && Math.abs(outFps - srcFps) >= 0.5;
+    const fpsLimited = state.options.max_fps && state.options.max_fps !== "original";
+    outFpsEl.textContent = outFps > 0
+      ? (fpsChanged ? `降至 ${formatFps(outFps)}` : fpsLimited ? `保持 ${formatFps(outFps)}（只降不升）` : `保持 ${formatFps(outFps)}`)
+      : "--";
+    outFpsEl.className = `cmp-sub${fpsChanged ? " changed" : ""}`;
+
+    // 5. 视频码率
+    $("cmp-src-bitrate").textContent = formatBitrate(src.video_bitrate_kbps);
+    const outBrEl = $("cmp-out-bitrate");
+    const outBrSubEl = $("cmp-bitrate-sub");
+    if (plan.mode === "target_size") {
+      if (plan.target_video_kbps != null && plan.target_video_kbps > 0) {
+        outBrEl.textContent = formatBitrate(plan.target_video_kbps);
+        outBrSubEl.textContent = `${plan.target_video_kbps} kbps`;
+        if (plan.target_video_kbps < 500) {
+          outBrEl.className = "cmp-val-accent cmp-val-warn";
+          $("calc-hint").textContent = "视频码率偏低（<500 kbps），建议增大目标体积或下调输出分辨率。";
+        } else if (plan.target_video_kbps < 2500) {
+          outBrEl.className = "cmp-val-accent";
+          $("calc-hint").textContent = "偏紧凑码率，适合 720p/1080p 常规画面。";
+        } else {
+          outBrEl.className = "cmp-val-accent";
+          $("calc-hint").textContent = `码率充裕，${proj.video_codec || "硬件"} 压制可保持良好观感。`;
+        }
+      } else {
+        outBrEl.textContent = "无效码率";
+        outBrEl.className = "cmp-val-accent cmp-val-err";
+        outBrSubEl.textContent = "请调大目标体积";
+        $("calc-hint").textContent = "目标体积过小，扣除音频后无可用视频码率。";
+      }
+    } else {
+      outBrEl.textContent = `动态码率 (Q${proj.quality ?? state.options.quality})`;
+      outBrEl.className = "cmp-val";
+      outBrSubEl.textContent = "由画面复杂度自适应分配";
+      $("calc-hint").textContent = "画质优先模式下输出体积随画面细节动态浮动。";
+    }
+
+    // 6. 音频
+    $("cmp-src-audio").textContent = src.audio_summary || "--";
+    const outAudioEl = $("cmp-out-audio");
+    outAudioEl.textContent = formatAudioStrategyLabel(plan.audio_strategy);
+    const audioChanged = Boolean(plan.audio_strategy && plan.audio_strategy.includes("transcode"));
+    outAudioEl.className = `cmp-sub${audioChanged ? " changed" : ""}`;
 
     const alertsEl = $("plan-alerts");
     const items = [];
@@ -640,6 +771,11 @@
 
     $("audio-select").addEventListener("change", (e) => {
       state.options.audio_mode = e.target.value;
+      schedulePreview();
+    });
+
+    $("container-select").addEventListener("change", (e) => {
+      state.options.output_ext = e.target.value;
       schedulePreview();
     });
 
