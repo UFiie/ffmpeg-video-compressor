@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
 """阶段 1 命令行端到端验证脚本：硬件自检 -> 媒体探测 -> 码率规划 -> 真实压制与误差校验。"""
 
 from __future__ import annotations

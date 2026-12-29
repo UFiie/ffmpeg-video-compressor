@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
 """精准控体积码率反推、智能分辨率计算与全硬件零拷贝管线命令生成器。"""
 
 from __future__ import annotations

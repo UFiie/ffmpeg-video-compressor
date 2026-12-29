@@ -1,5 +1,7 @@
 # Video Compressor (v1.4)
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
 
 ![Video Compressor v1.4 主界面](docs/screenshot.png)
@@ -75,3 +77,9 @@ py -m pip install pyinstaller
 py build.py --zip
 ```
 打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.4-win64-portable.zip`。
+
+## 开源协议 (License)
+
+本项目自有源代码与文档采用 [**MIT + No Capture License (`MITNC-1.1`)**](LICENSE)（Source-Available，非 OSI 开源协议；其中的 `NC` 代表 **No Capture** 而非 NonCommercial，商业使用对非受限方完全免费）。
+
+> 第三方依赖与便携发布包中随附的 `FFmpeg` / `FFprobe` 二进制文件及 `pywebview` 等开源组件，仍各自遵循其原始上游协议。

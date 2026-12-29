@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
 """Windows 绿色便携版一键打包脚本（PyInstaller --onedir --noconsole）。"""
 
 from __future__ import annotations

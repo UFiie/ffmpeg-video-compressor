@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
 """程序入口：创建 PyWebView 窗口、绑定原生文件拖放与退出清理。"""
 
 from __future__ import annotations

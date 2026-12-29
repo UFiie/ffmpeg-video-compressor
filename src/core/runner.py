@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
 """FFmpeg 子进程调度、-progress 实时解析、全硬件失败回退与安全中止模块。"""
 
 from __future__ import annotations
