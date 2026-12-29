@@ -1,8 +1,8 @@
-# Video Compressor (v1.1)
+# Video Compressor (v1.2)
 
 一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
 
-![Video Compressor v1.1 主界面](docs/screenshot.png)
+![Video Compressor v1.2 主界面](docs/screenshot.png)
 
 ## 核心特性
 
@@ -13,8 +13,8 @@
   - 根据视频时长、目标体积与音轨码率自动反推视频目标码率，实测体积误差稳定在 **+0% ~ -6%** 区间。
   - **智能音频策略**：原音轨为 AAC / Opus 且码率 ≤ 256 kbps 时直接无损 `-c:a copy`，否则自动转码 AAC 192k。
   - 内置低码率预警（`< 500 kbps`）与目标体积校验，防止画质崩坏或无效压制。
-- **全硬件解码 + 缩放零拷贝管线（v1.1 新增）**
-  - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (d3d11va + vpp_amf)` 全硬件零拷贝链路，4K → 1080p 相比软件缩放实测提速 **40%+**。
+- **全硬件解码 + 缩放零拷贝管线（v1.2 优化 AMD 支持）**
+  - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，4K → 1080p 相比软件缩放实测提速 **40%+**。
   - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
   - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
 - **现代暗色桌面交互与透明命令预览**
@@ -74,4 +74,4 @@ py test_stage1.py [可选本地视频路径] [--target-mb 10]
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.1-win64-portable.zip`。
+打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.2-win64-portable.zip`。

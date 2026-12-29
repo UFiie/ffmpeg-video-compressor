@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "VideoCompressor"
-APP_VERSION = "v1.1"
+APP_VERSION = "v1.2"
 DIST_APP_DIR = ROOT / "dist" / APP_NAME
 
 

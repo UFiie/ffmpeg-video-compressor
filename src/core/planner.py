@@ -193,8 +193,8 @@ def _build_video_args(
                 "-rc", "vbr_peak",
                 "-b:v", f"{v}k",
                 "-maxrate", f"{maxrate}k",
+                "-bufsize", f"{bufsize}k",
                 "-quality", "balanced",
-                "-vbaq", "1",
             ]
         if vendor == "qsv":
             args = ["-c:v", encoder]
@@ -263,8 +263,10 @@ def _build_hw_scale_pipeline(
             f"{flt}=w={target_w}:h={target_h}",
         )
     if vendor == "amf" and flt == "vpp_amf":
+        hwaccel = str(cap.get("hwaccel") or "amf")
+        hwaccel_fmt = str(cap.get("hwaccel_output_format") or "amf")
         return (
-            ["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"],
+            ["-hwaccel", hwaccel, "-hwaccel_output_format", hwaccel_fmt],
             f"vpp_amf=w={target_w}:h={target_h}",
         )
     return None

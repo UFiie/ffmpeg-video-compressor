@@ -14,8 +14,8 @@ from typing import Any
 
 from . import get_project_root, get_subprocess_kwargs, resolve_binary
 
-# 缓存结构版本号：新增硬件能力字段时递增，自动触发旧 config.json 重测
-CACHE_SCHEMA_VERSION = 2
+# 缓存结构版本号：新增硬件能力字段或调整探测参数时递增，自动触发旧 config.json 重测
+CACHE_SCHEMA_VERSION = 3
 
 # 按优先级排列的探测清单：(encoder, vendor, codec, is_hardware)
 ENCODER_SPECS: list[tuple[str, str, str, bool]] = [
@@ -38,31 +38,33 @@ ENCODER_META: dict[str, dict[str, Any]] = {
 }
 
 # 各硬编阵营对应的全硬件零拷贝解码+缩放探测配置
+# candidates 格式: (filter_name, filter_expr, hwaccel, hwaccel_output_format)
 HW_SCALE_PROBES: dict[str, dict[str, Any]] = {
     "nvenc": {
         "hwaccel": "cuda",
         "hwaccel_output_format": "cuda",
         "candidates": [
-            ("scale_cuda", "scale_cuda=128:128"),
+            ("scale_cuda", "scale_cuda=640:360", "cuda", "cuda"),
         ],
-        "encoders": ["hevc_nvenc", "h264_nvenc"],
+        "encoders": ["hevc_nvenc", "av1_nvenc", "h264_nvenc"],
     },
     "qsv": {
         "hwaccel": "qsv",
         "hwaccel_output_format": "qsv",
         "candidates": [
-            ("scale_qsv", "scale_qsv=w=128:h=128"),
-            ("vpp_qsv", "vpp_qsv=w=128:h=128"),
+            ("scale_qsv", "scale_qsv=w=640:h=360", "qsv", "qsv"),
+            ("vpp_qsv", "vpp_qsv=w=640:h=360", "qsv", "qsv"),
         ],
-        "encoders": ["hevc_qsv", "h264_qsv"],
+        "encoders": ["hevc_qsv", "av1_qsv", "h264_qsv"],
     },
     "amf": {
-        "hwaccel": "d3d11va",
-        "hwaccel_output_format": "d3d11",
+        "hwaccel": "amf",
+        "hwaccel_output_format": "amf",
         "candidates": [
-            ("vpp_amf", "vpp_amf=w=128:h=128"),
+            ("vpp_amf", "vpp_amf=w=640:h=360", "amf", "amf"),
+            ("vpp_amf", "vpp_amf=w=640:h=360", "d3d11va", "d3d11"),
         ],
-        "encoders": ["hevc_amf", "h264_amf"],
+        "encoders": ["hevc_amf", "av1_amf", "h264_amf"],
     },
 }
 
@@ -80,7 +82,7 @@ def _probe_single_encoder(ffmpeg_path: str, encoder: str, timeout_sec: float = 8
         "-f",
         "lavfi",
         "-i",
-        "color=c=black:s=256x256:d=0.1",
+        "color=c=black:s=1280x720:d=0.1",
         "-c:v",
         encoder,
     ]
@@ -131,7 +133,7 @@ def _probe_single_encoder(ffmpeg_path: str, encoder: str, timeout_sec: float = 8
 
 
 def _create_tiny_h264_probe_clip(ffmpeg_path: str, clip_path: Path, timeout_sec: float = 5.0) -> bool:
-    """生成 0.1s 256x256 极小 H.264 临时片段，用于实测全硬件解码+缩放零拷贝管线。"""
+    """生成 0.1s 1280x720 极小 H.264 临时片段，用于实测全硬件解码+缩放零拷贝管线。"""
     cmd = [
         ffmpeg_path,
         "-hide_banner",
@@ -141,7 +143,7 @@ def _create_tiny_h264_probe_clip(ffmpeg_path: str, clip_path: Path, timeout_sec:
         "-f",
         "lavfi",
         "-i",
-        "color=c=black:s=256x256:d=0.1",
+        "color=c=black:s=1280x720:d=0.1",
         "-c:v",
         "libx264",
         "-preset",
@@ -197,16 +199,16 @@ def _probe_vendor_hw_scale(
 
     last_error = ""
     total_ms = 0.0
-    for filter_name, filter_expr in spec["candidates"]:
+    for filter_name, filter_expr, hwaccel, hwaccel_fmt in spec["candidates"]:
         cmd = [
             ffmpeg_path,
             "-hide_banner",
             "-loglevel",
             "error",
             "-hwaccel",
-            spec["hwaccel"],
+            hwaccel,
             "-hwaccel_output_format",
-            spec["hwaccel_output_format"],
+            hwaccel_fmt,
             "-i",
             str(clip_path),
             "-vf",
@@ -235,6 +237,8 @@ def _probe_vendor_hw_scale(
             if proc.returncode == 0:
                 base_res["available"] = True
                 base_res["filter"] = filter_name
+                base_res["hwaccel"] = hwaccel
+                base_res["hwaccel_output_format"] = hwaccel_fmt
                 base_res["elapsed_ms"] = round(total_ms, 1)
                 base_res["error"] = ""
                 return base_res
