@@ -234,6 +234,21 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
               <button type="button" class="preset-chip" data-val="2" data-unit="GB">2 GB</button>
               <button type="button" class="preset-chip" data-val="4" data-unit="GB">4 GB</button>
             </div>
+
+            <div class="field-group">
+              <div class="field-label-row">
+                <label class="field-label" for="encoding-preset-select">编码预设 / 压缩效率</label>
+                <span class="quality-badge" id="encoding-preset-badge">均衡</span>
+              </div>
+              <select id="encoding-preset-select" class="select-input">
+                <option value="ultrafast">最快（压缩率最低）</option>
+                <option value="fast">偏快</option>
+                <option value="balanced" selected>均衡（推荐）</option>
+                <option value="slow">高压缩率</option>
+                <option value="slower">极致压缩率</option>
+              </select>
+              <div class="calc-hint" id="encoding-preset-hint">目标体积固定，预设越高同体积画质越好、耗时越长</div>
+            </div>
           </div>
 
           <!-- 模式 B：画质优先 -->
@@ -430,6 +445,10 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
                 <button type="button" id="btn-pick-dir" class="btn btn-secondary btn-sm">选择</button>
                 <button type="button" id="btn-reset-dir" class="btn btn-ghost btn-sm" title="恢复同源目录">重置</button>
               </div>
+            </div>
+
+            <div class="prefs-reset-row">
+              <button type="button" id="btn-reset-prefs" class="btn btn-ghost btn-sm" title="将全局参数与偏好恢复为默认（保留硬件缓存，不影响队列任务）">恢复默认偏好</button>
             </div>
           </div>
         </div>

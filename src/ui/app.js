@@ -17,7 +17,23 @@
     "enable_hw_scale",
     "enable_avx512",
     "cpu_affinity",
+    "encoding_preset",
   ];
+
+  const ENCODING_PRESET_LABELS = {
+    ultrafast: "最快",
+    fast: "偏快",
+    balanced: "均衡",
+    slow: "高压缩率",
+    slower: "极致压缩率",
+  };
+  const ENCODING_PRESET_HINTS = {
+    ultrafast: "速度最快，但同体积下画质损失最大；硬件编码差异较小",
+    fast: "压制更快，同体积下画质略低于均衡",
+    balanced: "目标体积固定，预设越高同体积画质越好、耗时越长",
+    slow: "同体积下画质更好，CPU 软编耗时明显增加",
+    slower: "极限压缩效率，CPU 软编耗时最长，建议小片源使用",
+  };
 
   const state = {
     hostname: "",
@@ -44,6 +60,7 @@
       enable_hw_scale: true,
       enable_avx512: false,
       cpu_affinity: [],
+      encoding_preset: "balanced",
       concurrency_mode: "auto",
     },
     manualCmdEnabled: false,
@@ -835,6 +852,11 @@
     $("quality-range").value = o.quality;
     $("quality-value-label").textContent = qualityDesc(Number(o.quality));
 
+    const presetKey = ENCODING_PRESET_LABELS[o.encoding_preset] ? o.encoding_preset : "balanced";
+    $("encoding-preset-select").value = presetKey;
+    $("encoding-preset-badge").textContent = ENCODING_PRESET_LABELS[presetKey];
+    $("encoding-preset-hint").textContent = ENCODING_PRESET_HINTS[presetKey];
+
     $("resolution-select").value = o.resolution || "original";
     $("fps-select").value = o.max_fps ? String(o.max_fps) : "original";
     $("audio-select").value = o.audio_mode || "smart";
@@ -1409,6 +1431,30 @@
       const q = Number(e.target.value);
       $("quality-value-label").textContent = qualityDesc(q);
       updateActiveOption({ quality: q });
+    });
+
+    // 编码预设 / 压缩效率（目标体积模式）
+    $("encoding-preset-select").addEventListener("change", (e) => {
+      const key = ENCODING_PRESET_LABELS[e.target.value] ? e.target.value : "balanced";
+      $("encoding-preset-badge").textContent = ENCODING_PRESET_LABELS[key];
+      $("encoding-preset-hint").textContent = ENCODING_PRESET_HINTS[key];
+      updateActiveOption({ encoding_preset: key }, { rerenderQueue: true });
+    });
+
+    // 恢复全局默认偏好（保留硬件缓存，不影响队列任务）
+    $("btn-reset-prefs").addEventListener("click", async () => {
+      await flushPendingTaskSync();
+      const res = await getApi().reset_preferences();
+      if (res && res.ok && res.preferences) {
+        Object.assign(state.options, res.preferences);
+        state.editScope = "global";
+        renderQueue();
+        syncFormFromOptions();
+        schedulePreview();
+        showToast("已恢复默认偏好设置", "success");
+      } else {
+        showToast("恢复默认偏好失败", "error");
+      }
     });
 
     // 高级选项与对照表内联设置

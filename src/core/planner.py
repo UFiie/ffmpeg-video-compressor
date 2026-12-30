@@ -17,6 +17,59 @@ from .probe import MediaInfo
 SMART_COPY_AUDIO_CODECS = {"aac", "opus"}
 SMART_COPY_MAX_KBPS = 256.0
 DEFAULT_TRANSCODE_AUDIO_KBPS = 192.0
+
+# 编码预设 / 压缩效率：目标体积固定时，预设只影响同体积下的画质与耗时
+ENCODING_PRESETS: tuple[str, ...] = ("ultrafast", "fast", "balanced", "slow", "slower")
+ENCODING_PRESET_LABELS: dict[str, str] = {
+    "ultrafast": "最快",
+    "fast": "偏快",
+    "balanced": "均衡",
+    "slow": "高压缩率",
+    "slower": "极致压缩率",
+}
+# 各硬件阵营的预设映射（balanced 保持各阵营原有默认值）
+_VENDOR_PRESET_MAP: dict[str, dict[str, str]] = {
+    "cpu": {
+        "ultrafast": "ultrafast",
+        "fast": "fast",
+        "balanced": "medium",
+        "slow": "slow",
+        "slower": "slower",
+    },
+    "qsv": {
+        "ultrafast": "veryfast",
+        "fast": "fast",
+        "balanced": "medium",
+        "slow": "slow",
+        "slower": "slower",
+    },
+    "nvenc": {
+        "ultrafast": "p1",
+        "fast": "p3",
+        "balanced": "p5",
+        "slow": "p6",
+        "slower": "p7",
+    },
+    "amf": {
+        "ultrafast": "speed",
+        "fast": "speed",
+        "balanced": "balanced",
+        "slow": "quality",
+        "slower": "high_quality",
+    },
+}
+
+
+def normalize_encoding_preset(raw: Any) -> str:
+    """规范化编码预设，未知值回退到 balanced。"""
+    val = str(raw or "balanced").strip().lower()
+    return val if val in ENCODING_PRESETS else "balanced"
+
+
+def resolve_vendor_preset(vendor: str, preset: str) -> str:
+    """把统一编码预设映射到具体编码器阵营的参数值。"""
+    key = normalize_encoding_preset(preset)
+    return _VENDOR_PRESET_MAP.get(vendor, _VENDOR_PRESET_MAP["cpu"])[key]
 CONTAINER_OVERHEAD_FACTOR = 0.96
 MIN_SAFE_VIDEO_KBPS = 500.0
 
@@ -43,6 +96,7 @@ class EncodeOptions:
     enable_hw_scale: bool = True
     enable_avx512: bool = False
     cpu_affinity: list[int] = field(default_factory=list)
+    encoding_preset: str = "balanced"
 
 
 @dataclass
@@ -63,6 +117,7 @@ class EncodePlan:
     scale_filter: str = ""
     av1_bframes_enabled: bool = False
     avx512_enabled: bool = False
+    encoding_preset: str = "balanced"
     affinity_cpus: list[int] = field(default_factory=list)
     fallback_command: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -198,9 +253,11 @@ def _build_video_args(
     hw_zero_copy: bool = False,
     av1_bframe_args: list[str] | None = None,
     avx512_enabled: bool = False,
+    encoding_preset: str = "balanced",
 ) -> list[str]:
     """生成 NVENC / AMF / QSV / CPU 四个阵营的视频编码参数。"""
     extra_bf = list(av1_bframe_args) if av1_bframe_args else []
+    preset = resolve_vendor_preset(vendor, encoding_preset)
     # CPU 软编显式指定 AVX-512 汇编优化（配合全局 -cpuflags +avx512）
     avx512_args: list[str] = []
     if avx512_enabled and vendor == "cpu":
@@ -223,7 +280,7 @@ def _build_video_args(
                 "-maxrate", f"{maxrate}k",
                 "-bufsize", f"{bufsize}k",
                 "-multipass", "fullres",
-                "-preset", "p5",
+                "-preset", preset,
                 *extra_bf,
             ]
         if vendor == "amf":
@@ -233,7 +290,7 @@ def _build_video_args(
                 "-b:v", f"{v}k",
                 "-maxrate", f"{maxrate}k",
                 "-bufsize", f"{bufsize}k",
-                "-quality", "balanced",
+                "-quality", preset,
                 *extra_bf,
             ]
         if vendor == "qsv":
@@ -244,7 +301,7 @@ def _build_video_args(
             args.extend([
                 "-b:v", f"{v}k",
                 "-maxrate", f"{maxrate}k",
-                "-preset", "medium",
+                "-preset", preset,
                 "-look_ahead", "1",
             ])
             return args
@@ -253,30 +310,30 @@ def _build_video_args(
             "-c:v", encoder,
             "-b:v", f"{v}k",
             "-maxrate", f"{maxrate}k",
-            "-preset", "medium",
+            "-preset", preset,
             *avx512_args,
         ]
 
     # quality 模式（画质优先）
     q = int(quality)
     if vendor == "nvenc":
-        return ["-c:v", encoder, "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-preset", "p5", *extra_bf]
+        return ["-c:v", encoder, "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-preset", preset, *extra_bf]
     if vendor == "amf":
         return [
             "-c:v", encoder,
             "-rc", "cqp",
             "-qp_i", str(q),
             "-qp_p", str(q),
-            "-quality", "balanced",
+            "-quality", preset,
             *extra_bf,
         ]
     if vendor == "qsv":
         args = ["-c:v", encoder]
         if not hw_zero_copy:
             args.extend(["-pix_fmt", "nv12"])
-        args.extend(["-global_quality", str(q), "-preset", "medium"])
+        args.extend(["-global_quality", str(q), "-preset", preset])
         return args
-    return ["-c:v", encoder, "-crf", str(q), "-preset", "medium", *avx512_args]
+    return ["-c:v", encoder, "-crf", str(q), "-preset", preset, *avx512_args]
 
 
 def _build_hw_decode_args(
@@ -367,6 +424,7 @@ def _assemble_command(
             hw_zero_copy=hw_zero_copy,
             av1_bframe_args=av1_bframe_args,
             avx512_enabled=avx512_enabled,
+            encoding_preset=options.encoding_preset,
         )
     )
     cmd.extend(audio_args)
@@ -547,6 +605,7 @@ def build_encode_plan(
         scale_filter=scale_filter,
         av1_bframes_enabled=bool(av1_bframe_args),
         avx512_enabled=avx512_enabled,
+        encoding_preset=normalize_encoding_preset(options.encoding_preset),
         affinity_cpus=affinity_cpus,
         fallback_command=fallback_cmd,
         warnings=warnings,

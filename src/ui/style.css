@@ -1545,6 +1545,14 @@ body {
   margin-top: 8px;
 }
 
+.prefs-reset-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
 .affinity-quick-btn {
   border-color: rgba(245, 158, 11, 0.35);
   color: #fcd34d;
