@@ -19,6 +19,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+from ..version import APP_NAME, APP_VERSION
 from . import get_project_root, get_subprocess_kwargs, resolve_binary
 
 RELEASE_VERSION_URL = "https://www.gyan.dev/ffmpeg/builds/release-version"
@@ -26,7 +27,7 @@ RELEASE_ZIP_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.
 RELEASE_SHA256_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256"
 DOWNLOAD_PAGE_URL = "https://www.gyan.dev/ffmpeg/builds/"
 
-USER_AGENT = "VideoCompressor/1.9 (Windows; FFmpeg Updater)"
+USER_AGENT = f"{APP_NAME}/{APP_VERSION} (Windows; FFmpeg Updater)"
 CHUNK_SIZE = 64 * 1024
 
 UpdateProgressCallback = Callable[[dict[str, Any]], None]

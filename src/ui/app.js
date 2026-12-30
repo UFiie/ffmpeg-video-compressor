@@ -55,6 +55,12 @@
     ffmpegUpdating: false,
     ffmpegLatest: "",
     ffmpegHasUpdate: false,
+    appInfo: null,
+    appUpdateCheck: null,
+    appUpdating: false,
+    appApplying: false,
+    appUpdateStage: "idle",
+    appLastNoticeError: "",
     tasks: [],
     selectedTaskId: null,
     queueRunning: false,
@@ -516,6 +522,177 @@
   function closeFfmpegModal() {
     if (state.ffmpegUpdating) return;
     $("ffmpeg-modal").classList.add("hidden");
+  }
+
+  // ==================== 应用版本与自动更新弹窗 ====================
+  function renderAppVersionBadge() {
+    const btn = $("btn-app-update-modal");
+    if (!btn) return;
+    const info = state.appInfo;
+    const tag = (info && info.current_tag) || "v1.9";
+    const ready = info && info.ready_update;
+    if (ready && ready.target_tag) {
+      btn.textContent = `${tag} · 待重启更新`;
+      btn.title = `${ready.target_tag} 已下载就绪，点击手动确认重启并更新`;
+      btn.classList.add("is-update-ready");
+    } else {
+      btn.textContent = tag;
+      btn.title = "检查应用版本更新";
+      btn.classList.remove("is-update-ready");
+    }
+  }
+
+  function setAppUpdateBanner(text, level = "") {
+    const el = $("app-status-banner");
+    if (!el) return;
+    if (!text) {
+      el.className = "ff-status-banner hidden";
+      el.textContent = "";
+      return;
+    }
+    el.textContent = text;
+    el.className = `ff-status-banner${level ? ` is-${level}` : ""}`;
+  }
+
+  function renderAppUpdateModal() {
+    const info = state.appInfo || {};
+    const check = state.appUpdateCheck;
+    const ready = info.ready_update || null;
+    const isFrozen = Boolean(info.is_frozen);
+    const updating = state.appUpdating;
+    const applying = state.appApplying;
+    const lockedByQueue = state.queueRunning || state.ffmpegUpdating;
+
+    const curVerEl = $("app-cur-version");
+    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.9";
+
+    const modePill = $("app-mode-pill");
+    if (modePill) {
+      modePill.textContent = isFrozen ? "绿色便携版" : "源码模式";
+      modePill.className = `mini-pill ${isFrozen ? "mini-pill-hw" : "mini-pill-sw"}`;
+    }
+
+    const latestEl = $("app-latest-version");
+    if (latestEl) {
+      if (ready && ready.target_tag) {
+        latestEl.textContent = `${ready.target_tag}（已下载就绪）`;
+      } else if (check && check.ok && check.latest_tag) {
+        latestEl.textContent = check.has_update
+          ? `${check.latest_tag}（有新版本）`
+          : `${check.latest_tag}（已是最新）`;
+      } else {
+        latestEl.textContent = "未检查（纯手动触发）";
+      }
+    }
+
+    const assetRow = $("app-asset-row");
+    const assetInfo = $("app-asset-info");
+    const pkgPill = $("app-pkg-pill");
+    if (assetRow && assetInfo && pkgPill) {
+      if (check && check.ok && check.has_update && check.asset_name) {
+        assetRow.classList.remove("hidden");
+        const sizeTxt = check.asset_size_mb ? ` · ${check.asset_size_mb.toFixed(1)} MB` : "";
+        assetInfo.textContent = `${check.asset_name}${sizeTxt}`;
+        assetInfo.title = check.asset_name;
+        pkgPill.classList.remove("hidden");
+        pkgPill.textContent = check.is_lightweight ? "轻量更新包" : "完整便携包";
+        pkgPill.className = `mini-pill ${check.is_lightweight ? "mini-pill-hw" : "mini-pill-sw"}`;
+      } else if (ready) {
+        assetRow.classList.remove("hidden");
+        assetInfo.textContent = `${ready.target_tag} 已校验并解压至本地暂存目录`;
+        assetInfo.title = ready.payload_root || "";
+        pkgPill.classList.remove("hidden");
+        pkgPill.textContent = ready.is_lightweight ? "轻量更新包" : "完整便携包";
+        pkgPill.className = `mini-pill ${ready.is_lightweight ? "mini-pill-hw" : "mini-pill-sw"}`;
+      } else {
+        assetRow.classList.add("hidden");
+      }
+    }
+
+    const notesWrap = $("app-release-notes-wrap");
+    const notesBox = $("app-release-notes");
+    const notesText = (check && check.release_notes) || (ready && ready.release_notes) || "";
+    if (notesWrap && notesBox) {
+      const showNotes = Boolean(notesText && ((check && check.has_update) || ready));
+      notesWrap.classList.toggle("hidden", !showNotes);
+      if (showNotes) notesBox.textContent = notesText;
+    }
+
+    const hasNewCheck = Boolean(check && check.ok && check.has_update);
+    const hasReadyForLatest = Boolean(
+      ready && (!hasNewCheck || ready.target_version === check.latest_version)
+    );
+
+    const checkBtn = $("btn-app-check");
+    const dlBtn = $("btn-app-download");
+    const cancelBtn = $("btn-app-cancel");
+    const laterBtn = $("btn-app-later");
+    const restartBtn = $("btn-app-restart");
+    const closeBtn = $("btn-close-app-update-modal");
+
+    if (checkBtn) {
+      checkBtn.classList.toggle("hidden", updating || applying);
+      checkBtn.disabled = updating || applying;
+    }
+    if (dlBtn) {
+      const showDl = !updating && !applying && hasNewCheck && !hasReadyForLatest && isFrozen && Boolean(check.asset_url);
+      dlBtn.classList.toggle("hidden", !showDl);
+      dlBtn.disabled = updating || applying;
+    }
+    if (cancelBtn) {
+      const canCancel = updating && (state.appUpdateStage === "checking" || state.appUpdateStage === "downloading");
+      cancelBtn.classList.toggle("hidden", !updating);
+      cancelBtn.disabled = !canCancel;
+    }
+    if (laterBtn) {
+      laterBtn.classList.toggle("hidden", !hasReadyForLatest || updating || applying);
+    }
+    if (restartBtn) {
+      restartBtn.classList.toggle("hidden", !hasReadyForLatest || !isFrozen || updating);
+      restartBtn.disabled = applying || lockedByQueue;
+      restartBtn.textContent = applying ? "正在重启..." : "立即重启并更新";
+    }
+    if (closeBtn) {
+      closeBtn.disabled = updating || applying;
+    }
+
+    const progressBox = $("app-progress-box");
+    if (progressBox) {
+      progressBox.classList.toggle("hidden", !updating && !hasReadyForLatest);
+      if (hasReadyForLatest && !updating) {
+        $("app-progress-fill").style.width = "100%";
+        $("app-progress-msg").textContent = `${ready.target_tag} 已准备就绪，等待手动确认重启`;
+        $("app-progress-pct").textContent = "100%";
+      }
+    }
+  }
+
+  function openAppUpdateModal() {
+    renderAppUpdateModal();
+    const info = state.appInfo || {};
+    const ready = info.ready_update;
+    if (state.appLastNoticeError) {
+      setAppUpdateBanner(state.appLastNoticeError, "err");
+      state.appLastNoticeError = "";
+    } else if (!state.appUpdating && ready) {
+      if (state.queueRunning) {
+        setAppUpdateBanner(
+          `${ready.target_tag} 已下载并校验完成。当前有视频正在压制，请等待完成或取消后再点击「立即重启并更新」。`,
+          "warn"
+        );
+      } else {
+        setAppUpdateBanner(
+          `${ready.target_tag} 已下载并校验完成，点击「立即重启并更新」将关闭当前窗口、保留 config.json 与 FFmpeg 后自动启动新版本。`,
+          "ok"
+        );
+      }
+    }
+    $("app-update-modal").classList.remove("hidden");
+  }
+
+  function closeAppUpdateModal() {
+    if (state.appUpdating || state.appApplying) return;
+    $("app-update-modal").classList.add("hidden");
   }
 
   function openDeleteConfirmModal(task) {
@@ -1292,7 +1469,38 @@
       state.queueRunning = false;
       renderQueue();
       renderFfmpegModal();
+      renderAppUpdateModal();
       showToast(payload.aborted ? "已中止所有压制任务" : "队列压制已全部完成", payload.aborted ? "info" : "success");
+    } else if (event === "app_update_progress") {
+      state.appUpdating = true;
+      state.appUpdateStage = payload.stage || "downloading";
+      $("app-progress-box").classList.remove("hidden");
+      const pct = Math.max(0, Math.min(100, payload.percent || 0));
+      $("app-progress-fill").style.width = `${pct.toFixed(1)}%`;
+      $("app-progress-msg").textContent = payload.message || "正在准备更新...";
+      $("app-progress-pct").textContent = `${pct.toFixed(0)}%`;
+      renderAppUpdateModal();
+    } else if (event === "app_update_finished") {
+      state.appUpdating = false;
+      state.appUpdateStage = payload.ok ? "ready" : "idle";
+      if (payload.app_info) {
+        state.appInfo = payload.app_info;
+      }
+      if (payload.ok && payload.ready_update) {
+        const tag = payload.ready_update.target_tag || "新版本";
+        setAppUpdateBanner(
+          `${tag} 已下载并校验完成，点击「立即重启并更新」即可替换并启动新版（也可先点「稍后更新」继续使用）。`,
+          "ok"
+        );
+        showToast(`${tag} 已准备就绪，请手动确认重启更新`, "success");
+      } else if (payload.cancelled) {
+        setAppUpdateBanner("已取消下载更新。", "warn");
+      } else {
+        setAppUpdateBanner(payload.error || "应用更新准备失败", "err");
+        showToast(payload.error || "应用更新准备失败", "error");
+      }
+      renderAppVersionBadge();
+      renderAppUpdateModal();
     } else if (event === "ffmpeg_update_progress") {
       state.ffmpegUpdating = true;
       $("ff-progress-box").classList.remove("hidden");
@@ -1736,6 +1944,127 @@
       if (e.target === $("ffmpeg-modal")) closeFfmpegModal();
     });
 
+    // 应用版本与自动更新弹窗
+    $("btn-app-update-modal").addEventListener("click", openAppUpdateModal);
+    $("btn-close-app-update-modal").addEventListener("click", closeAppUpdateModal);
+    $("btn-app-later").addEventListener("click", closeAppUpdateModal);
+    $("app-update-modal").addEventListener("click", (e) => {
+      if (e.target === $("app-update-modal")) closeAppUpdateModal();
+    });
+
+    $("btn-app-open-page").addEventListener("click", async () => {
+      const url =
+        (state.appUpdateCheck && state.appUpdateCheck.release_url) ||
+        (state.appInfo && state.appInfo.releases_url) ||
+        "https://github.com/UFiie/ffmpeg-video-compressor/releases";
+      await getApi().open_external_url(url);
+    });
+
+    $("btn-app-check").addEventListener("click", async () => {
+      const btn = $("btn-app-check");
+      btn.disabled = true;
+      btn.textContent = "检查中...";
+      setAppUpdateBanner("正在连接 GitHub Releases 查询最新版本...", "");
+      try {
+        const res = await getApi().check_app_update(true);
+        state.appUpdateCheck = res;
+        state.appInfo = {
+          ...(state.appInfo || {}),
+          current_version: res.current_version || (state.appInfo && state.appInfo.current_version),
+          current_tag: res.current_tag || (state.appInfo && state.appInfo.current_tag),
+          is_frozen: res.is_frozen,
+          releases_url: res.releases_url,
+          ready_update: res.ready_update || null,
+        };
+        if (res.ok) {
+          if (res.has_update) {
+            if (!res.is_frozen) {
+              setAppUpdateBanner(
+                `发现新版本 ${res.latest_tag}（当前 ${res.current_tag}）。当前为源码运行模式，不支持原地覆盖，请点击「浏览器下载页」查看。`,
+                "warn"
+              );
+            } else if (res.ready_update && res.ready_update.target_version === res.latest_version) {
+              setAppUpdateBanner(
+                `${res.latest_tag} 已下载并校验完成，点击「立即重启并更新」即可完成安装。`,
+                "ok"
+              );
+            } else if (!res.asset_url) {
+              setAppUpdateBanner(
+                `发现新版本 ${res.latest_tag}，但该 Release 未附带可下载的 .zip 包，请点击「浏览器下载页」手动查看。`,
+                "warn"
+              );
+            } else {
+              const pkgDesc = res.is_lightweight ? "轻量更新包（保留本地 FFmpeg）" : "完整便携包（保留 config.json 与 FFmpeg）";
+              setAppUpdateBanner(
+                `发现新版本 ${res.latest_tag}（当前 ${res.current_tag}），将下载${pkgDesc}并校验 SHA-256，完成后需你手动确认重启。`,
+                "ok"
+              );
+            }
+          } else {
+            setAppUpdateBanner(`当前 ${res.current_tag} 已是最新版本，无需更新。`, "ok");
+          }
+        } else {
+          setAppUpdateBanner(res.error || "检查更新失败", "err");
+        }
+      } catch (err) {
+        setAppUpdateBanner(`检查更新失败：${err}`, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "检查更新";
+        renderAppVersionBadge();
+        renderAppUpdateModal();
+      }
+    });
+
+    $("btn-app-download").addEventListener("click", async () => {
+      state.appUpdating = true;
+      state.appUpdateStage = "checking";
+      setAppUpdateBanner("正在下载并校验新版本更新包（下载完成后不会自动重启）...", "");
+      $("app-progress-fill").style.width = "2%";
+      $("app-progress-msg").textContent = "准备下载...";
+      $("app-progress-pct").textContent = "2%";
+      renderAppUpdateModal();
+
+      const res = await getApi().start_app_update(state.appUpdateCheck);
+      if (res && !res.ok) {
+        state.appUpdating = false;
+        state.appUpdateStage = "idle";
+        setAppUpdateBanner(res.error || "无法启动下载", "err");
+        renderAppUpdateModal();
+      }
+    });
+
+    $("btn-app-cancel").addEventListener("click", async () => {
+      $("btn-app-cancel").disabled = true;
+      await getApi().cancel_app_update();
+    });
+
+    $("btn-app-restart").addEventListener("click", async () => {
+      if (state.queueRunning) {
+        setAppUpdateBanner("当前有视频正在压制，请等待完成或手动取消后再重启更新。", "warn");
+        return;
+      }
+      if (state.ffmpegUpdating) {
+        setAppUpdateBanner("FFmpeg 正在更新中，请等待完成后再重启更新。", "warn");
+        return;
+      }
+      state.appApplying = true;
+      setAppUpdateBanner("正在启动更新进度窗口并安全退出当前程序...", "");
+      renderAppUpdateModal();
+      try {
+        const res = await getApi().apply_app_update();
+        if (!res || !res.ok) {
+          state.appApplying = false;
+          setAppUpdateBanner((res && res.error) || "启动更新失败", "err");
+          renderAppUpdateModal();
+        }
+      } catch (err) {
+        state.appApplying = false;
+        setAppUpdateBanner(`启动更新失败：${err}`, "err");
+        renderAppUpdateModal();
+      }
+    });
+
     // 删除膨胀输出文件确认弹窗
     $("btn-close-delete-modal").addEventListener("click", closeDeleteConfirmModal);
     $("btn-cancel-delete-modal").addEventListener("click", closeDeleteConfirmModal);
@@ -1884,6 +2213,7 @@
       state.hostname = init.hostname || "";
       state.hardware = init.hardware || null;
       state.ffmpegInfo = init.ffmpeg_info || null;
+      state.appInfo = init.app_info || null;
       state.tasks = init.tasks || [];
       state.queueRunning = Boolean(init.queue_running);
       if (init.preferences) {
@@ -1891,9 +2221,20 @@
       }
       renderHardware();
       renderFfmpegBadge();
+      renderAppVersionBadge();
       syncFormFromOptions();
       renderQueue();
       await refreshPreview();
+
+      if (init.update_notice) {
+        if (init.update_notice.type === "success") {
+          const toTag = init.update_notice.to_version || (state.appInfo && state.appInfo.current_tag) || "";
+          showToast(`应用已成功更新至 ${toTag}`, "success");
+        } else if (init.update_notice.type === "error") {
+          state.appLastNoticeError = init.update_notice.message || "上次应用更新失败，已回滚至原版本。";
+          showToast("上次应用更新失败，已回滚至原版本（点击顶部版本号查看详情）", "error");
+        }
+      }
     } catch (err) {
       showToast(`初始化失败: ${err}`, "error");
     }

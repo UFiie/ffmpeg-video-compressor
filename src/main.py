@@ -50,6 +50,7 @@ from webview.dom import DOMEventHandler
 
 from src.api.bridge import AppBridge
 from src.core import get_project_root
+from src.version import APP_DISPLAY_NAME, APP_TAG
 
 
 def _resolve_ui_index() -> Path:
@@ -117,7 +118,7 @@ def main() -> None:
 
     bridge = AppBridge()
     window = webview.create_window(
-        title="Video Compressor v1.9 — 硬件加速视频精准压制",
+        title=f"{APP_DISPLAY_NAME} {APP_TAG} — 硬件加速视频精准压制",
         url=str(ui_index),
         js_api=bridge,
         width=1180,
