@@ -416,6 +416,9 @@
     wrap.classList.remove("hidden");
 
     const hw = state.hardware || {};
+    const coreTypes = hw.cpu_core_types || {};
+    const typeMap = coreTypes.cpu_types || {};
+    const hybrid = Boolean(coreTypes.hybrid);
     const cpus = Array.isArray(hw.logical_cpus) ? hw.logical_cpus : [];
     const supported = hw.affinity_supported !== false && cpus.length > 0;
     const selected = new Set(
@@ -425,8 +428,9 @@
     grid.innerHTML = "";
     cpus.forEach((cpu) => {
       const isChecked = selected.has(cpu);
+      const coreType = typeMap[String(cpu)] || "";
       const chip = document.createElement("label");
-      chip.className = `affinity-cpu-chip${isChecked ? " active" : ""}`;
+      chip.className = `affinity-cpu-chip${isChecked ? " active" : ""}${coreType ? ` chip-${coreType.toLowerCase()}` : ""}`;
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.value = String(cpu);
@@ -434,23 +438,55 @@
       cb.disabled = !supported;
       chip.appendChild(cb);
       chip.appendChild(document.createTextNode(`CPU ${cpu}`));
+      if (coreType === "P" || coreType === "E") {
+        const tag = document.createElement("span");
+        tag.className = `affinity-cpu-tag tag-${coreType.toLowerCase()}`;
+        tag.textContent = coreType;
+        chip.appendChild(tag);
+      }
       grid.appendChild(chip);
     });
 
     const validSelected = cpus.filter((c) => selected.has(c));
+    const selectedTypes = new Set(
+      validSelected.map((c) => typeMap[String(c)]).filter(Boolean)
+    );
     if (validSelected.length === 0) {
       summary.textContent = "未限制 · 自动调度";
     } else if (validSelected.length === cpus.length) {
       summary.textContent = `已全选 ${cpus.length} 核 · 等同自动调度`;
+    } else if (
+      selectedTypes.size === 1 &&
+      (selectedTypes.has("P") || selectedTypes.has("E"))
+    ) {
+      const label = selectedTypes.has("P") ? "P 核" : "E 核";
+      summary.textContent = `已绑定 ${validSelected.length} 个${label}：${formatCpuList(validSelected)}`;
     } else {
       summary.textContent = `已绑定 ${validSelected.length}/${cpus.length}：${formatCpuList(validSelected)}`;
     }
     desc.textContent = supported
-      ? hw.affinity_note
-        ? `${hw.affinity_note}；勾选后仅允许 FFmpeg 在所选逻辑 CPU 上运行`
-        : "勾选后仅允许 FFmpeg 在所选逻辑 CPU 上运行；未勾选为自动调度"
+      ? hybrid
+        ? `${coreTypes.note || "已识别 P/E 核"}；可用一键按钮选中 P 核或 E 核`
+        : hw.affinity_note
+          ? `${hw.affinity_note}；勾选后仅允许 FFmpeg 在所选逻辑 CPU 上运行`
+          : "勾选后仅允许 FFmpeg 在所选逻辑 CPU 上运行；未勾选为自动调度"
       : hw.affinity_note || "当前平台不支持设置 CPU 亲和性";
     wrap.classList.toggle("disabled", !supported);
+
+    const pBtn = $("btn-affinity-p");
+    const eBtn = $("btn-affinity-e");
+    const pCpus = Array.isArray(coreTypes.p_cpus) ? coreTypes.p_cpus : [];
+    const eCpus = Array.isArray(coreTypes.e_cpus) ? coreTypes.e_cpus : [];
+    if (pBtn) {
+      pBtn.classList.toggle("hidden", !(hybrid && supported && pCpus.length > 0));
+      pBtn.disabled = !supported;
+      pBtn.textContent = `一键选 P 核 (${pCpus.length})`;
+    }
+    if (eBtn) {
+      eBtn.classList.toggle("hidden", !(hybrid && supported && eCpus.length > 0));
+      eBtn.disabled = !supported;
+      eBtn.textContent = `一键选 E 核 (${eCpus.length})`;
+    }
     const allBtn = $("btn-affinity-all");
     const clearBtn = $("btn-affinity-clear");
     if (allBtn) allBtn.disabled = !supported;
@@ -1267,6 +1303,18 @@
         $("affinity-grid").querySelectorAll('input[type="checkbox"]:checked')
       ).map((cb) => Number(cb.value));
       updateActiveOption({ cpu_affinity: checked }, { rerenderQueue: true });
+      updateAffinityControl();
+    });
+
+    $("btn-affinity-p").addEventListener("click", () => {
+      const cpus = (state.hardware && state.hardware.cpu_core_types && state.hardware.cpu_core_types.p_cpus) || [];
+      updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
+      updateAffinityControl();
+    });
+
+    $("btn-affinity-e").addEventListener("click", () => {
+      const cpus = (state.hardware && state.hardware.cpu_core_types && state.hardware.cpu_core_types.e_cpus) || [];
+      updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
       updateAffinityControl();
     });
 

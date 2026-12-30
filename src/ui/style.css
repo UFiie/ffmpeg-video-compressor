@@ -1364,10 +1364,44 @@ body {
   cursor: inherit;
 }
 
+.affinity-cpu-chip.chip-p {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.affinity-cpu-chip.chip-e {
+  border-color: rgba(6, 182, 212, 0.35);
+}
+
+.affinity-cpu-tag {
+  display: inline-block;
+  margin-left: 2px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.affinity-cpu-tag.tag-p {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.affinity-cpu-tag.tag-e {
+  background: rgba(6, 182, 212, 0.2);
+  color: #67e8f9;
+}
+
 .affinity-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+
+.affinity-quick-btn {
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
 }
 
 .task-fallback-note {

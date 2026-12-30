@@ -19,7 +19,12 @@ from typing import Any
 import webview
 
 from src.core import get_subprocess_kwargs, resolve_binary
-from src.core.affinity import affinity_supported, get_logical_cpus, normalize_cpu_affinity
+from src.core.affinity import (
+    affinity_supported,
+    get_cpu_core_types,
+    get_logical_cpus,
+    normalize_cpu_affinity,
+)
 from src.core.hardware import detect_hardware, get_config_path
 from src.core.planner import EncodeOptions, build_encode_plan
 from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
@@ -459,6 +464,7 @@ class AppBridge:
         res = plan.to_dict()
         res["cpu_avx512"] = cpu_avx512
         res["logical_cpus"] = logical_cpus
+        res["cpu_core_types"] = get_cpu_core_types(logical_cpus)
         res["affinity_supported"] = affinity_supported()
         res["affinity_note"] = affinity_note
 

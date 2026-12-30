@@ -8,10 +8,40 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+from ctypes import wintypes
 from typing import Any
 
 # Windows 单个 SetProcessAffinityMask 仅能覆盖一个处理器组（最多 64 个逻辑 CPU）
 WINDOWS_MAX_GROUP_CPUS = 64
+
+# Windows SDK: GetLogicalProcessorInformationEx / RelationProcessorCore
+RELATION_PROCESSOR_CORE = 0
+
+
+class _GROUP_AFFINITY(ctypes.Structure):
+    _fields_ = [
+        ("Mask", ctypes.c_size_t),
+        ("Group", wintypes.WORD),
+        ("Reserved", wintypes.WORD * 3),
+    ]
+
+
+class _PROCESSOR_RELATIONSHIP(ctypes.Structure):
+    _fields_ = [
+        ("Flags", ctypes.c_ubyte),
+        ("EfficiencyClass", ctypes.c_ubyte),
+        ("Reserved", ctypes.c_ubyte * 20),
+        ("GroupCount", wintypes.WORD),
+        ("GroupMask", _GROUP_AFFINITY * 1),
+    ]
+
+
+class _SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX(ctypes.Structure):
+    _fields_ = [
+        ("Relationship", ctypes.c_int),
+        ("Size", wintypes.DWORD),
+        ("Processor", _PROCESSOR_RELATIONSHIP),
+    ]
 
 
 def _windows_kernel32() -> Any:
@@ -66,6 +96,103 @@ def get_logical_cpus() -> tuple[list[int], str]:
 
     count = os.cpu_count() or 1
     return list(range(count)), "当前平台不支持设置 CPU 亲和性"
+
+
+def _windows_efficiency_classes() -> dict[int, int] | None:
+    """通过 GetLogicalProcessorInformationEx 读取每个逻辑 CPU 的 EfficiencyClass。"""
+    if os.name != "nt":
+        return None
+    try:
+        k32 = _windows_kernel32()
+        fn = k32.GetLogicalProcessorInformationEx
+        fn.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+        fn.restype = wintypes.BOOL
+
+        length = wintypes.DWORD(0)
+        fn(RELATION_PROCESSOR_CORE, None, ctypes.byref(length))
+        if length.value <= 0:
+            return None
+        buf = ctypes.create_string_buffer(length.value)
+        if not fn(RELATION_PROCESSOR_CORE, buf, ctypes.byref(length)):
+            return None
+
+        mask_offset = 8 + (
+            ctypes.sizeof(_PROCESSOR_RELATIONSHIP) - ctypes.sizeof(_GROUP_AFFINITY)
+        )
+        group_size = ctypes.sizeof(_GROUP_AFFINITY)
+        result: dict[int, int] = {}
+        offset = 0
+        while offset + 8 <= length.value:
+            header = _SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX.from_buffer(buf, offset)
+            size = int(header.Size)
+            if size <= 0 or offset + size > length.value:
+                break
+            if header.Relationship == RELATION_PROCESSOR_CORE:
+                group_count = int(header.Processor.GroupCount)
+                end = offset + mask_offset + group_count * group_size
+                if group_count > 0 and end <= length.value:
+                    groups = (_GROUP_AFFINITY * group_count).from_buffer(
+                        buf, offset + mask_offset
+                    )
+                    for ga in groups:
+                        base = int(ga.Group) * WINDOWS_MAX_GROUP_CPUS
+                        mask = int(ga.Mask)
+                        for bit in range(WINDOWS_MAX_GROUP_CPUS):
+                            if mask & (1 << bit):
+                                result[base + bit] = int(header.Processor.EfficiencyClass)
+            offset += size
+        return result or None
+    except (AttributeError, OSError, ValueError, TypeError):
+        return None
+
+
+def get_cpu_core_types(available_cpus: list[int] | None = None) -> dict[str, Any]:
+    """自动判定逻辑 CPU 的 P 核 / E 核归属（Windows 混合架构 EfficiencyClass）。"""
+    if available_cpus is None:
+        available_cpus, _ = get_logical_cpus()
+    allowed = set(available_cpus)
+    unknown_types = {str(cpu): "unknown" for cpu in sorted(allowed)}
+
+    raw = _windows_efficiency_classes()
+    if not raw:
+        return {
+            "supported": False,
+            "hybrid": False,
+            "p_cpus": [],
+            "e_cpus": [],
+            "cpu_types": unknown_types,
+            "note": "当前系统不支持自动判定 P 核 / E 核",
+        }
+
+    classes = {raw[cpu] for cpu in allowed if cpu in raw}
+    if len(classes) < 2:
+        return {
+            "supported": True,
+            "hybrid": False,
+            "p_cpus": [],
+            "e_cpus": [],
+            "cpu_types": unknown_types,
+            "note": "当前为同构 CPU，未检测到 P 核 / E 核分级",
+        }
+
+    # Windows EfficiencyClass 数值越大性能等级越高；最高等级为 P 核，其余为 E 核
+    top_class = max(classes)
+    p_cpus = sorted(cpu for cpu in allowed if raw.get(cpu) == top_class)
+    p_set = set(p_cpus)
+    e_cpus = sorted(cpu for cpu in allowed if cpu in raw and cpu not in p_set)
+    e_set = set(e_cpus)
+    cpu_types = {
+        str(cpu): ("P" if cpu in p_set else "E" if cpu in e_set else "unknown")
+        for cpu in sorted(allowed)
+    }
+    return {
+        "supported": True,
+        "hybrid": True,
+        "p_cpus": p_cpus,
+        "e_cpus": e_cpus,
+        "cpu_types": cpu_types,
+        "note": f"检测到混合架构：{len(p_cpus)} 个 P 核线程、{len(e_cpus)} 个 E 核线程",
+    }
 
 
 def affinity_supported() -> bool:

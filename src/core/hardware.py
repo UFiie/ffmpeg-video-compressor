@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import get_project_root, get_subprocess_kwargs, resolve_binary
-from .affinity import affinity_supported, get_logical_cpus
+from .affinity import affinity_supported, get_cpu_core_types, get_logical_cpus
 
 # 缓存结构版本号：新增硬件能力字段或调整探测参数时递增，自动触发旧 config.json 重测
 CACHE_SCHEMA_VERSION = 4
@@ -538,6 +538,7 @@ def detect_hardware(
     ffmpeg_path = resolve_binary("ffmpeg")
     avx512_info = detect_cpu_avx512(ffmpeg_path, timeout_sec)
     logical_cpus, affinity_note = get_logical_cpus()
+    cpu_core_types = get_cpu_core_types(logical_cpus)
     can_set_affinity = affinity_supported()
     if not can_set_affinity and not affinity_note:
         affinity_note = "当前平台不支持设置 CPU 亲和性"
@@ -548,6 +549,7 @@ def detect_hardware(
         cached["cpu_avx512"] = avx512_info["supported"]
         cached["cpu_avx512_info"] = avx512_info
         cached["logical_cpus"] = logical_cpus
+        cached["cpu_core_types"] = cpu_core_types
         cached["affinity_supported"] = can_set_affinity
         cached["affinity_note"] = affinity_note
         cached["from_cache"] = True
@@ -590,6 +592,7 @@ def detect_hardware(
         "cpu_avx512": avx512_info["supported"],
         "cpu_avx512_info": avx512_info,
         "logical_cpus": logical_cpus,
+        "cpu_core_types": cpu_core_types,
         "affinity_supported": can_set_affinity,
         "affinity_note": affinity_note,
         "probe_duration_sec": total_elapsed_sec,
@@ -606,6 +609,7 @@ def detect_hardware(
     result["cpu_avx512"] = avx512_info["supported"]
     result["cpu_avx512_info"] = avx512_info
     result["logical_cpus"] = logical_cpus
+    result["cpu_core_types"] = cpu_core_types
     result["affinity_supported"] = can_set_affinity
     result["affinity_note"] = affinity_note
     result["from_cache"] = False
