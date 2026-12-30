@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,35 @@ from typing import Any
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
+
+
+def _strip_motw_on_frozen_dlls() -> None:
+    """打包态下静默清理 _internal/pythonnet 与 _internal/webview DLL 的 Zone.Identifier (MotW) 标记。"""
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return
+    base_dirs: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        base_dirs.append(Path(meipass))
+    exe_internal = Path(sys.executable).resolve().parent / "_internal"
+    if exe_internal.is_dir() and exe_internal not in base_dirs:
+        base_dirs.append(exe_internal)
+
+    for base in base_dirs:
+        for sub in ("pythonnet", "webview"):
+            target_dir = base / sub
+            if not target_dir.is_dir():
+                continue
+            for dll in target_dir.rglob("*.dll"):
+                zone_stream = f"{dll}:Zone.Identifier"
+                try:
+                    if os.path.exists(zone_stream):
+                        os.remove(zone_stream)
+                except OSError:
+                    pass
+
+
+_strip_motw_on_frozen_dlls()
 
 import webview
 from webview.dom import DOMEventHandler
@@ -81,7 +111,7 @@ def main() -> None:
 
     bridge = AppBridge()
     window = webview.create_window(
-        title="Video Compressor v1.6 — 硬件加速视频精准压制",
+        title="Video Compressor v1.7 — 硬件加速视频精准压制",
         url=str(ui_index),
         js_api=bridge,
         width=1180,

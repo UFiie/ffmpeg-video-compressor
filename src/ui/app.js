@@ -20,6 +20,10 @@
   const state = {
     hostname: "",
     hardware: null,
+    ffmpegInfo: null,
+    ffmpegUpdating: false,
+    ffmpegLatest: "",
+    ffmpegHasUpdate: false,
     tasks: [],
     selectedTaskId: null,
     queueRunning: false,
@@ -350,6 +354,84 @@
 
     updateCodecPills();
     updateHwScaleControl();
+  }
+
+  // ==================== FFmpeg 版本与更新弹窗 ====================
+  function renderFfmpegBadge() {
+    const btn = $("btn-ffmpeg-modal");
+    if (!btn) return;
+    const info = state.ffmpegInfo;
+    if (!info || !info.available) {
+      btn.textContent = "FFmpeg 未就绪";
+      return;
+    }
+    btn.textContent = `FFmpeg ${info.version}`;
+  }
+
+  function setFfmpegBanner(text, level = "") {
+    const el = $("ff-status-banner");
+    if (!el) return;
+    if (!text) {
+      el.className = "ff-status-banner hidden";
+      el.textContent = "";
+      return;
+    }
+    el.textContent = text;
+    el.className = `ff-status-banner${level ? ` is-${level}` : ""}`;
+  }
+
+  function renderFfmpegModal() {
+    const info = state.ffmpegInfo || {};
+    $("ff-cur-version").textContent = info.version || "未知";
+    const srcPill = $("ff-source-pill");
+    if (srcPill) {
+      srcPill.textContent = info.is_bundled ? "便携 bin/" : "系统 PATH";
+      srcPill.className = `mini-pill ${info.is_bundled ? "mini-pill-hw" : "mini-pill-sw"}`;
+    }
+    const pathEl = $("ff-bin-path");
+    if (pathEl) {
+      pathEl.textContent = info.ffmpeg_path || "未检测到";
+      pathEl.title = info.ffmpeg_path || "";
+    }
+
+    const latestEl = $("ff-latest-version");
+    if (latestEl) {
+      latestEl.textContent = state.ffmpegLatest || "未检查（纯手动触发）";
+    }
+
+    const updating = state.ffmpegUpdating;
+    const lockedByQueue = state.queueRunning;
+
+    $("btn-ff-check").disabled = updating;
+    $("btn-ff-update").classList.toggle("hidden", updating || !state.ffmpegHasUpdate);
+    $("btn-ff-update").disabled = updating || lockedByQueue;
+    $("btn-ff-cancel").classList.toggle("hidden", !updating);
+    $("btn-close-ffmpeg-modal").disabled = updating;
+
+    const rollbackBtn = $("btn-ff-rollback");
+    if (rollbackBtn) {
+      const showRollback = Boolean(info.has_backup) && !updating;
+      rollbackBtn.classList.toggle("hidden", !showRollback);
+      rollbackBtn.disabled = lockedByQueue;
+      rollbackBtn.textContent = info.backup_version
+        ? `回滚至 ${info.backup_version}`
+        : "回滚至上一版本";
+    }
+
+    $("ff-progress-box").classList.toggle("hidden", !updating);
+  }
+
+  function openFfmpegModal() {
+    renderFfmpegModal();
+    if (state.queueRunning && !state.ffmpegUpdating) {
+      setFfmpegBanner("压制队列正在运行中，请待压制完成或中止后再执行更新或回滚。", "warn");
+    }
+    $("ffmpeg-modal").classList.remove("hidden");
+  }
+
+  function closeFfmpegModal() {
+    if (state.ffmpegUpdating) return;
+    $("ffmpeg-modal").classList.add("hidden");
   }
 
   function getEncoderVendor(encoder) {
@@ -843,7 +925,42 @@
       state.tasks = payload.tasks || [];
       state.queueRunning = false;
       renderQueue();
+      renderFfmpegModal();
       showToast(payload.aborted ? "已中止所有压制任务" : "队列压制已全部完成", payload.aborted ? "info" : "success");
+    } else if (event === "ffmpeg_update_progress") {
+      state.ffmpegUpdating = true;
+      $("ff-progress-box").classList.remove("hidden");
+      const pct = Math.max(0, Math.min(100, payload.percent || 0));
+      $("ff-progress-fill").style.width = `${pct.toFixed(1)}%`;
+      $("ff-progress-msg").textContent = payload.message || "更新中...";
+      $("ff-progress-pct").textContent = `${pct.toFixed(0)}%`;
+    } else if (event === "ffmpeg_update_finished") {
+      state.ffmpegUpdating = false;
+      if (payload.ffmpeg_info) {
+        state.ffmpegInfo = payload.ffmpeg_info;
+      }
+      if (payload.hardware) {
+        state.hardware = payload.hardware;
+        renderHardware();
+        schedulePreview();
+      }
+      if (payload.ok) {
+        state.ffmpegHasUpdate = false;
+        state.ffmpegLatest = state.ffmpegInfo ? state.ffmpegInfo.version : state.ffmpegLatest;
+        setFfmpegBanner(
+          `已成功更新至 FFmpeg ${payload.new_version || ""} 并完成硬件能力重测。` +
+            (payload.warning ? `\n${payload.warning}` : ""),
+          "ok"
+        );
+        showToast(`FFmpeg 已更新至 ${payload.new_version || "最新版"}`, "success");
+      } else if (payload.cancelled) {
+        setFfmpegBanner("已取消 FFmpeg 下载。", "warn");
+      } else {
+        setFfmpegBanner(payload.error || "FFmpeg 更新失败", "err");
+        showToast(payload.error || "FFmpeg 更新失败", "error");
+      }
+      renderFfmpegBadge();
+      renderFfmpegModal();
     }
   };
 
@@ -1161,6 +1278,106 @@
         showToast("已复制 FFmpeg 命令到剪贴板", "success");
       }
     });
+
+    // FFmpeg 版本与更新管理弹窗
+    $("btn-ffmpeg-modal").addEventListener("click", openFfmpegModal);
+    $("btn-close-ffmpeg-modal").addEventListener("click", closeFfmpegModal);
+    $("ffmpeg-modal").addEventListener("click", (e) => {
+      if (e.target === $("ffmpeg-modal")) closeFfmpegModal();
+    });
+
+    $("btn-ff-open-page").addEventListener("click", async () => {
+      const url = (state.ffmpegInfo && state.ffmpegInfo.download_page_url) || "https://www.gyan.dev/ffmpeg/builds/";
+      await getApi().open_external_url(url);
+    });
+
+    $("btn-ff-check").addEventListener("click", async () => {
+      const btn = $("btn-ff-check");
+      btn.disabled = true;
+      btn.textContent = "检查中...";
+      setFfmpegBanner("正在连接 gyan.dev 查询最新正式版...", "");
+      try {
+        const res = await getApi().check_ffmpeg_update();
+        state.ffmpegInfo = res;
+        if (res.ok) {
+          state.ffmpegLatest = res.latest_version || "";
+          state.ffmpegHasUpdate = Boolean(res.has_update);
+          if (res.has_update) {
+            setFfmpegBanner(
+              `发现新版本 FFmpeg ${res.latest_version}（当前 ${res.version}）。更新前将自动校验 SHA-256 并备份旧版。`,
+              "ok"
+            );
+          } else {
+            setFfmpegBanner(`当前 FFmpeg ${res.version} 已是最新正式版，无需更新。`, "ok");
+          }
+        } else {
+          state.ffmpegHasUpdate = false;
+          setFfmpegBanner(res.error || "检查更新失败", "err");
+        }
+      } catch (err) {
+        setFfmpegBanner(`检查更新失败: ${err}`, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "检查更新";
+        renderFfmpegBadge();
+        renderFfmpegModal();
+      }
+    });
+
+    $("btn-ff-update").addEventListener("click", async () => {
+      if (state.queueRunning) {
+        setFfmpegBanner("压制队列运行中，无法更新 FFmpeg。", "warn");
+        return;
+      }
+      state.ffmpegUpdating = true;
+      setFfmpegBanner("正在下载并校验官方安装包，请勿关闭窗口...", "");
+      $("ff-progress-fill").style.width = "2%";
+      $("ff-progress-msg").textContent = "准备下载...";
+      $("ff-progress-pct").textContent = "2%";
+      renderFfmpegModal();
+
+      const res = await getApi().start_ffmpeg_update();
+      if (res && !res.ok) {
+        state.ffmpegUpdating = false;
+        setFfmpegBanner(res.error || "无法启动更新", "err");
+        renderFfmpegModal();
+      }
+    });
+
+    $("btn-ff-cancel").addEventListener("click", async () => {
+      $("btn-ff-cancel").disabled = true;
+      await getApi().cancel_ffmpeg_update();
+      $("btn-ff-cancel").disabled = false;
+    });
+
+    $("btn-ff-rollback").addEventListener("click", async () => {
+      const btn = $("btn-ff-rollback");
+      btn.disabled = true;
+      setFfmpegBanner("正在从 bin/backup/ 还原上一版本并重测硬件...", "");
+      try {
+        const res = await getApi().rollback_ffmpeg();
+        if (res.ffmpeg_info) state.ffmpegInfo = res.ffmpeg_info;
+        if (res.hardware) {
+          state.hardware = res.hardware;
+          renderHardware();
+          schedulePreview();
+        }
+        if (res.ok) {
+          state.ffmpegHasUpdate = false;
+          setFfmpegBanner(`已回滚至 FFmpeg ${res.restored_version || ""} 并完成硬件重测。`, "ok");
+          showToast(`已回滚至 FFmpeg ${res.restored_version || ""}`, "success");
+        } else {
+          setFfmpegBanner(res.error || "回滚失败", "err");
+          showToast(res.error || "回滚失败", "error");
+        }
+      } catch (err) {
+        setFfmpegBanner(`回滚失败: ${err}`, "err");
+      } finally {
+        btn.disabled = false;
+        renderFfmpegBadge();
+        renderFfmpegModal();
+      }
+    });
   }
 
   // ==================== 启动初始化 ====================
@@ -1173,12 +1390,14 @@
       const init = await api.init_state();
       state.hostname = init.hostname || "";
       state.hardware = init.hardware || null;
+      state.ffmpegInfo = init.ffmpeg_info || null;
       state.tasks = init.tasks || [];
       state.queueRunning = Boolean(init.queue_running);
       if (init.preferences) {
         Object.assign(state.options, init.preferences);
       }
       renderHardware();
+      renderFfmpegBadge();
       syncFormFromOptions();
       renderQueue();
       await refreshPreview();
