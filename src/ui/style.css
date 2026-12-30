@@ -982,6 +982,45 @@ body {
   color: #cbd5e1;
 }
 
+.mini-pill-bf,
+.scale-badge-bf {
+  background: rgba(99, 102, 241, 0.18);
+  color: #a5b4fc;
+}
+
+.concurrency-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px 0 8px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.concurrency-label {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.concurrency-select {
+  height: 24px;
+  min-width: 56px;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.concurrency-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .calc-hint {
   font-size: 11.5px;
   color: var(--text-muted);

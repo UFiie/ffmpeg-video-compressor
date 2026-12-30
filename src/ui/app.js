@@ -36,6 +36,7 @@
       output_dir: "",
       output_ext: ".mp4",
       enable_hw_scale: true,
+      concurrency_mode: "auto",
     },
     manualCmdEnabled: false,
     lastAutoCommand: "",
@@ -416,6 +417,12 @@
     $("btn-start-queue").classList.toggle("hidden", state.queueRunning);
     $("btn-abort-all").classList.toggle("hidden", !state.queueRunning);
 
+    const concSel = $("concurrency-select");
+    if (concSel) {
+      concSel.value = state.options.concurrency_mode || "auto";
+      concSel.disabled = state.queueRunning;
+    }
+
     const hasPending = state.tasks.some((t) => t.status === "pending");
     $("btn-start-queue").disabled = !hasPending;
 
@@ -596,6 +603,8 @@
     $("audio-select").value = o.audio_mode || "smart";
     $("container-select").value = o.output_ext === ".mkv" ? ".mkv" : ".mp4";
     $("output-dir-input").value = o.output_dir || "";
+    const concSel = $("concurrency-select");
+    if (concSel) concSel.value = state.options.concurrency_mode || "auto";
     updateHwScaleControl();
     renderScopeBar();
   }
@@ -674,6 +683,17 @@
     } else {
       pipePill.className = "mini-pill hidden";
       pipePill.textContent = "";
+    }
+
+    const bfPill = $("cmp-out-bframe");
+    if (bfPill) {
+      if (plan.av1_bframes_enabled) {
+        bfPill.textContent = "AV1 B帧";
+        bfPill.className = "mini-pill mini-pill-bf";
+      } else {
+        bfPill.className = "mini-pill hidden";
+        bfPill.textContent = "";
+      }
     }
 
     // 3. 分辨率
@@ -780,6 +800,21 @@
         scaleBadge.textContent = "";
       }
     }
+
+    const bfBadge = $("cmd-bframe-badge");
+    if (bfBadge) {
+      const isAv1Target = plan.encoder === "av1_amf" || plan.encoder === "av1_nvenc";
+      if (plan.av1_bframes_enabled) {
+        bfBadge.textContent = "AV1 B帧 已启用";
+        bfBadge.className = "scale-badge scale-badge-bf";
+      } else if (isAv1Target) {
+        bfBadge.textContent = "AV1 B帧 未启用";
+        bfBadge.className = "scale-badge scale-badge-sw";
+      } else {
+        bfBadge.className = "scale-badge hidden";
+        bfBadge.textContent = "";
+      }
+    }
   }
 
   // ==================== 后端主动推送事件 ====================
@@ -877,6 +912,20 @@
     $("btn-clear-finished").addEventListener("click", async () => {
       await getApi().clear_finished();
     });
+
+    // 并发数切换（立即持久化）
+    const concSelect = $("concurrency-select");
+    if (concSelect) {
+      concSelect.addEventListener("change", async (e) => {
+        const val = e.target.value || "auto";
+        state.options.concurrency_mode = val;
+        try {
+          await getApi().save_concurrency_mode(val);
+        } catch (err) {
+          console.error("save_concurrency_mode error:", err);
+        }
+      });
+    }
 
     // 开始压制 / 全部中止
     $("btn-start-queue").addEventListener("click", async () => {

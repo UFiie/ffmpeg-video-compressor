@@ -29,6 +29,8 @@ VIDEO_EXTENSIONS = {
     ".ts", ".m2ts", ".mts", ".wmv", ".m4v", ".mpg", ".mpeg",
 }
 
+VALID_CONCURRENCY_MODES = {"auto", "1", "2", "3"}
+
 DEFAULT_PREFERENCES: dict[str, Any] = {
     "mode": "target_size",
     "target_value": 2.5,
@@ -41,7 +43,13 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "output_ext": ".mp4",
     "encoder": "",
     "enable_hw_scale": True,
+    "concurrency_mode": "auto",
 }
+
+
+def _normalize_concurrency_mode(raw: Any) -> str:
+    val = str(raw or "auto").strip().lower()
+    return val if val in VALID_CONCURRENCY_MODES else "auto"
 
 # 允许按单个视频独立覆盖的参数键（编码器 encoder 始终保持全队共用）
 TASK_OPTION_KEYS: tuple[str, ...] = (
@@ -186,11 +194,14 @@ class AppBridge:
     def __init__(self) -> None:
         self._window: Any = None
         self._lock = threading.RLock()
+        self._emit_lock = threading.Lock()
         self._tasks: list[QueueTask] = []
         self._runner = FFmpegRunner()
         self._queue_running = False
         self._abort_requested = False
-        self._current_task_id: str | None = None
+        self._running_task_ids: set[str] = set()
+        self._effective_concurrency: int = 1
+        self._degraded_to_single: bool = False
         self._worker_thread: threading.Thread | None = None
         self._hardware_info: dict[str, Any] | None = None
 
@@ -201,15 +212,16 @@ class AppBridge:
         win = self._window
         if win is None:
             return
-        try:
-            js = (
-                "window.__onBackendEvent && window.__onBackendEvent("
-                f"{json.dumps(event, ensure_ascii=False)}, "
-                f"{json.dumps(payload, ensure_ascii=False)})"
-            )
-            win.evaluate_js(js)
-        except Exception:
-            pass
+        js = (
+            "window.__onBackendEvent && window.__onBackendEvent("
+            f"{json.dumps(event, ensure_ascii=False)}, "
+            f"{json.dumps(payload, ensure_ascii=False)})"
+        )
+        with self._emit_lock:
+            try:
+                win.evaluate_js(js)
+            except Exception:
+                pass
 
     def _load_preferences(self) -> dict[str, Any]:
         cfg_path = get_config_path()
@@ -236,17 +248,28 @@ class AppBridge:
         merged = self._load_preferences()
         for key in DEFAULT_PREFERENCES:
             if key in prefs:
-                merged[key] = prefs[key]
+                merged[key] = (
+                    _normalize_concurrency_mode(prefs[key])
+                    if key == "concurrency_mode"
+                    else prefs[key]
+                )
         data["preferences"] = merged
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         return {"ok": True, "preferences": merged}
+
+    def save_concurrency_mode(self, mode: str) -> dict[str, Any]:
+        """单独持久化并发模式偏好（auto / 1 / 2 / 3）。"""
+        normalized = _normalize_concurrency_mode(mode)
+        self.save_preferences({"concurrency_mode": normalized})
+        return {"ok": True, "concurrency_mode": normalized}
 
     def init_state(self) -> dict[str, Any]:
         """前端启动初始化：读取硬件缓存（无缓存时自动探测）、偏好与当前队列。"""
         hw = detect_hardware(force=False)
         self._hardware_info = hw
         prefs = self._load_preferences()
+        prefs["concurrency_mode"] = _normalize_concurrency_mode(prefs.get("concurrency_mode"))
         if not prefs.get("encoder") or prefs["encoder"] not in hw.get("available_encoders", []):
             prefs["encoder"] = hw.get("recommended_encoder", "libx265")
 
@@ -408,7 +431,13 @@ class AppBridge:
             )
 
         hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
-        plan = build_encode_plan(media, options, hw_scale_caps=hw_scale_caps)
+        av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
+        plan = build_encode_plan(
+            media,
+            options,
+            hw_scale_caps=hw_scale_caps,
+            av1_bframe_caps=av1_bframe_caps,
+        )
         res = plan.to_dict()
 
         src_container = Path(media.filename).suffix.lstrip(".").upper() or "MP4"
@@ -476,14 +505,15 @@ class AppBridge:
             "audio_kbps": plan.audio_kbps,
             "scale_mode": plan.scale_mode,
             "scale_filter": plan.scale_filter,
+            "av1_bframes_enabled": plan.av1_bframes_enabled,
         }
         return res
 
     def remove_task(self, task_id: str) -> dict[str, Any]:
         with self._lock:
-            is_current = self._current_task_id == task_id
-        if is_current:
-            self._runner.cancel()
+            is_running = task_id in self._running_task_ids
+        if is_running:
+            self._runner.cancel(task_id)
         with self._lock:
             self._tasks = [t for t in self._tasks if t.id != task_id]
         self._emit(
@@ -577,13 +607,68 @@ class AppBridge:
         except OSError as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _build_task_effective_options(
+        self,
+        task: QueueTask,
+        global_options_dict: dict[str, Any],
+        fallback_encoder: str,
+    ) -> EncodeOptions:
+        effective_dict = dict(global_options_dict)
+        if task.custom_options:
+            for key in TASK_OPTION_KEYS:
+                if key in task.custom_options:
+                    effective_dict[key] = task.custom_options[key]
+        return _build_options_from_dict(effective_dict, fallback_encoder)
+
+    def compute_effective_concurrency(
+        self,
+        pending_tasks: list[QueueTask],
+        global_options_dict: dict[str, Any],
+        fallback_encoder: str,
+        custom_command: str | None = None,
+    ) -> int:
+        """计算本轮队列的有效并发数（支持 auto / 1 / 2 / 3，手动命令强制为 1）。"""
+        if custom_command:
+            return 1
+
+        mode = _normalize_concurrency_mode(global_options_dict.get("concurrency_mode"))
+        if mode in ("1", "2", "3"):
+            return int(mode)
+
+        # auto 模式：默认 1，仅满足 CPU 核心数/队列数/非全硬零拷贝且短边 <= 1080 时提升至 2
+        if len(pending_tasks) < 2:
+            return 1
+        if (os.cpu_count() or 0) < 12:
+            return 1
+
+        hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
+        av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
+
+        for task in pending_tasks:
+            short_side = min(task.media.display_width, task.media.display_height)
+            if short_side > 1080:
+                return 1
+            opts = self._build_task_effective_options(task, global_options_dict, fallback_encoder)
+            plan = build_encode_plan(
+                task.media,
+                opts,
+                hw_scale_caps=hw_scale_caps,
+                av1_bframe_caps=av1_bframe_caps,
+            )
+            # 走全硬件零拷贝管线（hardware / hw_decode）时保持 1 路，避免抢占已吃满的单个硬编引擎
+            is_cpu_or_sw_path = (plan.vendor == "cpu") or (plan.scale_mode in ("software", "none"))
+            if not is_cpu_or_sw_path:
+                return 1
+
+        return 2
+
     def start_queue(
         self,
         options_dict: dict[str, Any],
         custom_command: str | None = None,
         selected_task_id: str | None = None,
     ) -> dict[str, Any]:
-        """启动后台队列顺序压制。"""
+        """启动后台队列压制（支持自动/手动并发与异常降级）。"""
         with self._lock:
             if self._queue_running:
                 return {"ok": False, "error": "压制队列正在运行中。"}
@@ -592,11 +677,16 @@ class AppBridge:
                 return {"ok": False, "error": "队列中没有待压制的视频任务。"}
             self._queue_running = True
             self._abort_requested = False
+            self._running_task_ids.clear()
+            self._degraded_to_single = False
 
         fallback_enc = (self._hardware_info or {}).get("recommended_encoder", "libx265")
         global_options_dict = dict(options_dict)
         if not global_options_dict.get("encoder"):
             global_options_dict["encoder"] = fallback_enc
+        global_options_dict["concurrency_mode"] = _normalize_concurrency_mode(
+            global_options_dict.get("concurrency_mode")
+        )
         self.save_preferences(global_options_dict)
 
         custom_cmd_str = (custom_command or "").strip() or None
@@ -621,33 +711,40 @@ class AppBridge:
         selected_task_id: str | None,
     ) -> None:
         custom_used = False
-        try:
-            while True:
-                with self._lock:
-                    if self._abort_requested:
-                        break
-                    task = next((t for t in self._tasks if t.status == "pending"), None)
-                    if task is None:
-                        break
-                    task.status = "running"
-                    task.percent = 0.0
-                    task.speed = 0.0
-                    task.eta_sec = None
-                    task.current_size_mb = 0.0
-                    task.error_message = ""
-                    task.fallback_notice = ""
-                    self._current_task_id = task.id
-                    task_override = dict(task.custom_options) if task.custom_options else None
 
-                effective_dict = dict(global_options_dict)
-                if task_override:
-                    for key in TASK_OPTION_KEYS:
-                        if key in task_override:
-                            effective_dict[key] = task_override[key]
-                task_options = _build_options_from_dict(effective_dict, fallback_encoder)
+        def _claim_next_task() -> tuple[QueueTask | None, int]:
+            with self._lock:
+                if self._abort_requested:
+                    return None, 1
+                if len(self._running_task_ids) >= self._effective_concurrency:
+                    return None, self._effective_concurrency
+                task = next((t for t in self._tasks if t.status == "pending"), None)
+                if task is None:
+                    return None, self._effective_concurrency
+                task.status = "running"
+                task.percent = 0.0
+                task.speed = 0.0
+                task.eta_sec = None
+                task.current_size_mb = 0.0
+                task.error_message = ""
+                task.fallback_notice = ""
+                self._running_task_ids.add(task.id)
+                return task, self._effective_concurrency
 
+        def _execute_single_task(task: QueueTask, started_concurrency: int) -> None:
+            nonlocal custom_used
+            try:
+                task_options = self._build_task_effective_options(
+                    task, global_options_dict, fallback_encoder
+                )
                 hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
-                plan = build_encode_plan(task.media, task_options, hw_scale_caps=hw_scale_caps)
+                av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
+                plan = build_encode_plan(
+                    task.media,
+                    task_options,
+                    hw_scale_caps=hw_scale_caps,
+                    av1_bframe_caps=av1_bframe_caps,
+                )
                 use_custom = (
                     custom_command is not None
                     and not custom_used
@@ -664,23 +761,23 @@ class AppBridge:
                         with self._lock:
                             task.status = "error"
                             task.error_message = str(exc)
-                            self._current_task_id = None
+                            self._running_task_ids.discard(task.id)
                         self._emit(
                             "queue_updated",
                             {"tasks": self._snapshot_tasks(), "queue_running": True},
                         )
-                        continue
+                        return
                 else:
                     if not plan.is_valid:
                         with self._lock:
                             task.status = "error"
                             task.error_message = "；".join(plan.errors)
-                            self._current_task_id = None
+                            self._running_task_ids.discard(task.id)
                         self._emit(
                             "queue_updated",
                             {"tasks": self._snapshot_tasks(), "queue_running": True},
                         )
-                        continue
+                        return
                     cmd = plan.command
                     output_path = plan.output_path
                     fallback_cmd = plan.fallback_command or None
@@ -751,13 +848,36 @@ class AppBridge:
                     throttle_ms=300,
                     fallback_command=fallback_cmd,
                     on_fallback=_on_fallback,
+                    task_id=task.id,
                 )
 
+                degrade_notice = ""
                 with self._lock:
                     task.elapsed_sec = result.elapsed_sec
                     task.avg_speed = result.avg_speed
                     task.output_size_mb = result.output_size_mb
-                    if result.cancelled:
+
+                    should_degrade = (
+                        not result.success
+                        and not result.cancelled
+                        and not self._abort_requested
+                        and started_concurrency > 1
+                        and not self._degraded_to_single
+                        and result.elapsed_sec < 5.0
+                        and result.max_percent <= 0.0
+                    )
+
+                    if should_degrade:
+                        self._effective_concurrency = 1
+                        self._degraded_to_single = True
+                        task.status = "pending"
+                        task.percent = 0.0
+                        task.speed = 0.0
+                        task.eta_sec = None
+                        task.current_size_mb = 0.0
+                        task.error_message = ""
+                        degrade_notice = "检测到并发资源受限，已自动降级为单任务顺序压制并重新排队"
+                    elif result.cancelled:
                         task.status = "cancelled"
                         task.error_message = "已取消"
                     elif result.success:
@@ -772,16 +892,61 @@ class AppBridge:
                     else:
                         task.status = "error"
                         task.error_message = result.error_message
-                    self._current_task_id = None
+
+                    self._running_task_ids.discard(task.id)
+
+                if degrade_notice:
+                    self._emit("task_notice", {"task_id": task.id, "message": degrade_notice})
 
                 self._emit(
                     "queue_updated",
                     {"tasks": self._snapshot_tasks(), "queue_running": True},
                 )
+            finally:
+                with self._lock:
+                    self._running_task_ids.discard(task.id)
+
+        def _worker_loop() -> None:
+            while True:
+                task, started_conc = _claim_next_task()
+                if task is None:
+                    break
+                _execute_single_task(task, started_conc)
+
+        try:
+            with self._lock:
+                initial_pending = [t for t in self._tasks if t.status == "pending"]
+            self._effective_concurrency = self.compute_effective_concurrency(
+                initial_pending,
+                global_options_dict,
+                fallback_encoder,
+                custom_command,
+            )
+
+            while True:
+                with self._lock:
+                    if self._abort_requested:
+                        break
+                    pending_count = sum(1 for t in self._tasks if t.status == "pending")
+                    if pending_count == 0:
+                        break
+                    worker_count = max(1, min(self._effective_concurrency, pending_count))
+
+                if worker_count == 1:
+                    _worker_loop()
+                else:
+                    threads = [
+                        threading.Thread(target=_worker_loop, daemon=True)
+                        for _ in range(worker_count)
+                    ]
+                    for th in threads:
+                        th.start()
+                    for th in threads:
+                        th.join()
         finally:
             with self._lock:
                 self._queue_running = False
-                self._current_task_id = None
+                self._running_task_ids.clear()
                 aborted = self._abort_requested
                 self._abort_requested = False
 
@@ -795,17 +960,17 @@ class AppBridge:
             )
 
     def cancel_task(self, task_id: str) -> dict[str, Any]:
-        """取消单个任务：若正在执行则中止 FFmpeg 进程，若在排队则直接标记取消。"""
+        """取消单个任务：若正在执行则仅中止该任务对应的 FFmpeg 进程，不影响其他并行任务。"""
         with self._lock:
-            is_current = self._current_task_id == task_id
-            if not is_current:
+            is_running = task_id in self._running_task_ids
+            if not is_running:
                 for t in self._tasks:
                     if t.id == task_id and t.status == "pending":
                         t.status = "cancelled"
                         t.error_message = "已取消"
                         break
-        if is_current:
-            self._runner.cancel()
+        if is_running:
+            self._runner.cancel(task_id)
         else:
             self._emit(
                 "queue_updated",
@@ -814,8 +979,8 @@ class AppBridge:
         return {"ok": True}
 
     def abort_all(self) -> dict[str, Any]:
-        """中止当前任务并停止整个队列（窗口关闭时亦调用此方法确保无残留 ffmpeg.exe）。"""
+        """中止所有正在运行的任务并停止整个队列（窗口关闭时亦调用此方法确保无残留 ffmpeg.exe）。"""
         with self._lock:
             self._abort_requested = True
-        cancelled = self._runner.cancel()
-        return {"ok": True, "cancelled_running": cancelled}
+        stopped_count = self._runner.cancel_all()
+        return {"ok": True, "cancelled_running": stopped_count > 0, "stopped_count": stopped_count}

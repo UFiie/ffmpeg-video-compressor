@@ -1,16 +1,16 @@
-# Video Compressor (v1.5)
+# Video Compressor (v1.6)
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
 
-![Video Compressor v1.5 主界面](docs/screenshot.png)
+![Video Compressor v1.6 主界面](docs/screenshot.png)
 
 ## 核心特性
 
 - **多品牌硬件编码自动适配（0.1s 并发自检）**
   - 不依赖注册表/WMI 猜显卡型号，直接并发执行 0.1 秒虚拟帧实测，自动识别本机可用的 **NVIDIA NVENC**、**AMD AMF**、**Intel QSV** 及 CPU 兜底编码器（`libx265` / `libx264`）。
-  - 同时实测各阵营硬件缩放滤镜（`scale_cuda` / `scale_qsv` / `vpp_qsv` / `vpp_amf`），结果按主机名（`hostname`）缓存至同级 `config.json`，U 盘跨电脑使用互不冲突。
+  - 同时实测各阵营硬件缩放滤镜（`scale_cuda` / `scale_qsv` / `vpp_qsv` / `vpp_amf`）以及 **AV1 B 帧能力**（`av1_amf` 的 `-max_b_frames 3 -bf 2`、`av1_nvenc` 的 `-bf 3`，v1.6 新增），仅在确认支持的架构上自动注入，不支持的设备（如 RDNA 3 核显）自动省略防报错；全部能力按主机名（`hostname`）缓存至同级 `config.json`。
 - **精准控体积码率反推**
   - 根据视频时长、目标体积与音轨码率自动反推视频目标码率，实测体积误差稳定在 **+0% ~ -6%** 区间。
   - **智能音频策略**：原音轨为 AAC / Opus 且码率 ≤ 256 kbps 时直接无损 `-c:a copy`，否则自动转码 AAC 192k。
@@ -19,8 +19,9 @@
   - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，无论是否缩放分辨率均默认走全硬件解码零拷贝直通，显著降低 CPU 占用并进一步提速。
   - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
   - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
-- **现代暗色桌面交互与透明命令预览（v1.5 升级）**
+- **现代暗色桌面交互、自适应多任务并发与透明命令预览（v1.6 升级）**
   - 支持全窗口原生拖拽导入（直接读取 `pywebviewFullPath`，不触发浏览器内存复制）与多文件批量队列；支持 **「应用到全部 / 仅当前视频」** 全局默认 + 单任务独立参数覆盖（编码器全队共用）。
+  - **自适应 / 可选多任务并发（v1.6 新增）**：队列工具栏支持 `自动 / 1 / 2 / 3` 并发模式切换（默认 `自动`：全硬件管线保持 1 路避免争抢编码引擎，高核数 CPU 处理 1080p 软缩/软编时自动提升至 2 路）；并发启动初期若遇显存/会话上限异常退出，自动降级为单任务顺序压制并重新排队；支持单任务精准取消且互不干扰。
   - 一体化「压制前后对照设置表」实时预览原视频与预计压制后参数，支持 `.mp4` / `.mkv` 输出封装与 `2160p / 1440p / 1080p / 720p`、`60 / 30 / 24 fps` 快捷档位。
   - 实时展示进度条、编码倍速、ETA 预计剩余时间与已生成体积；支持单任务取消、全部中止及关闭窗口自动清理子进程，杜绝残留 `ffmpeg.exe`。
   - 底部提供可折叠 FFmpeg 命令行实时预览，支持一键复制与开启「手动微调命令」后直接执行。
@@ -77,7 +78,7 @@ py test_stage1.py [可选本地视频路径] [--target-mb 10]
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.5-win64-portable.zip`。
+打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.6-win64-portable.zip`。
 
 ## 开源协议 (License)
 

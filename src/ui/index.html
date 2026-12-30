@@ -7,7 +7,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Compressor v1.5 — 硬件加速视频精准压制</title>
+  <title>Video Compressor v1.6 — 硬件加速视频精准压制</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -37,7 +37,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           </svg>
         </div>
         <div>
-          <div class="brand-name">Video Compressor <span class="meta-chip meta-chip-subtle">v1.5</span></div>
+          <div class="brand-name">Video Compressor <span class="meta-chip meta-chip-subtle">v1.6</span></div>
           <div class="brand-meta">
             <span class="meta-chip" id="hostname-badge">检测主机中...</span>
             <span class="meta-chip meta-chip-subtle" id="probe-time-badge">--</span>
@@ -77,6 +77,15 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
             <span class="count-badge" id="queue-count">0</span>
           </div>
           <div class="panel-actions">
+            <div class="concurrency-wrap" title="压制并发数：自动模式在全硬压时保持 1 路，高核 CPU 软缩 1080p 时自动 2 路；并发受限自动降级为 1">
+              <label for="concurrency-select" class="concurrency-label">并发</label>
+              <select id="concurrency-select" class="select-input concurrency-select" aria-label="并发任务数">
+                <option value="auto">自动</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </div>
             <button type="button" id="btn-add-files" class="btn btn-secondary">
               <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M12 5v14M5 12h14" stroke-linecap="round" />
@@ -237,6 +246,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
                   <div class="cmp-out-inline">
                     <span class="cmp-val" id="cmp-out-codec">--</span>
                     <span class="mini-pill hidden" id="cmp-out-pipeline"></span>
+                    <span class="mini-pill hidden" id="cmp-out-bframe"></span>
                   </div>
                   <div class="cmp-sub" id="cmp-out-encoder">--</div>
                 </div>
@@ -343,6 +353,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           </svg>
           <span class="cmd-title">FFmpeg 命令行预览</span>
           <span class="scale-badge hidden" id="cmd-scale-badge"></span>
+          <span class="scale-badge hidden" id="cmd-bframe-badge"></span>
           <span class="cmd-badge hidden" id="manual-cmd-badge">手动微调已开启</span>
         </div>
         <div class="cmd-bar-right" onclick="event.stopPropagation()">

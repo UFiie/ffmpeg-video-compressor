@@ -58,6 +58,7 @@ class EncodePlan:
     target_resolution: list[int] | None = None
     scale_mode: str = "none"  # "hardware" | "hw_decode" | "software" | "none"
     scale_filter: str = ""
+    av1_bframes_enabled: bool = False
     fallback_command: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -167,6 +168,22 @@ def _plan_audio(media: MediaInfo, audio_mode: str) -> tuple[list[str], float, st
     )
 
 
+def _resolve_av1_bframe_args(
+    encoder: str,
+    av1_bframe_caps: dict[str, Any] | None,
+) -> list[str]:
+    """根据本机实测探测结果，仅在确认支持时返回 AV1 B 帧参数。"""
+    if not av1_bframe_caps or encoder not in ("av1_amf", "av1_nvenc"):
+        return []
+    cap = av1_bframe_caps.get(encoder)
+    if not isinstance(cap, dict) or not cap.get("available"):
+        return []
+    raw_args = cap.get("args")
+    if isinstance(raw_args, list) and raw_args:
+        return [str(x) for x in raw_args]
+    return []
+
+
 def _build_video_args(
     encoder: str,
     vendor: str,
@@ -174,8 +191,11 @@ def _build_video_args(
     target_video_kbps: int | None,
     quality: int,
     hw_zero_copy: bool = False,
+    av1_bframe_args: list[str] | None = None,
 ) -> list[str]:
     """生成 NVENC / AMF / QSV / CPU 四个阵营的视频编码参数。"""
+    extra_bf = list(av1_bframe_args) if av1_bframe_args else []
+
     if mode == "target_size":
         assert target_video_kbps is not None
         v = max(1, int(target_video_kbps))
@@ -191,6 +211,7 @@ def _build_video_args(
                 "-bufsize", f"{bufsize}k",
                 "-multipass", "fullres",
                 "-preset", "p5",
+                *extra_bf,
             ]
         if vendor == "amf":
             return [
@@ -200,6 +221,7 @@ def _build_video_args(
                 "-maxrate", f"{maxrate}k",
                 "-bufsize", f"{bufsize}k",
                 "-quality", "balanced",
+                *extra_bf,
             ]
         if vendor == "qsv":
             args = ["-c:v", encoder]
@@ -224,7 +246,7 @@ def _build_video_args(
     # quality 模式（画质优先）
     q = int(quality)
     if vendor == "nvenc":
-        return ["-c:v", encoder, "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-preset", "p5"]
+        return ["-c:v", encoder, "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-preset", "p5", *extra_bf]
     if vendor == "amf":
         return [
             "-c:v", encoder,
@@ -232,6 +254,7 @@ def _build_video_args(
             "-qp_i", str(q),
             "-qp_p", str(q),
             "-quality", "balanced",
+            *extra_bf,
         ]
     if vendor == "qsv":
         args = ["-c:v", encoder]
@@ -307,6 +330,7 @@ def _assemble_command(
     pre_input_args: list[str],
     vf_expr: str,
     hw_zero_copy: bool,
+    av1_bframe_args: list[str] | None = None,
 ) -> list[str]:
     cmd: list[str] = [ffmpeg_bin, "-hide_banner", *pre_input_args, "-i", media.path]
 
@@ -324,6 +348,7 @@ def _assemble_command(
             target_video_kbps=target_video_kbps,
             quality=options.quality,
             hw_zero_copy=hw_zero_copy,
+            av1_bframe_args=av1_bframe_args,
         )
     )
     cmd.extend(audio_args)
@@ -345,6 +370,7 @@ def build_encode_plan(
     options: EncodeOptions,
     ffmpeg_path: str | None = None,
     hw_scale_caps: dict[str, Any] | None = None,
+    av1_bframe_caps: dict[str, Any] | None = None,
 ) -> EncodePlan:
     """根据视频元数据与用户配置，反推码率、计算分辨率并生成完整 FFmpeg 命令及回退命令。"""
     ffmpeg_bin = ffmpeg_path or resolve_binary("ffmpeg")
@@ -419,6 +445,8 @@ def build_encode_plan(
             scale_filter = hwaccel_name
             hw_zero_copy = True
 
+    av1_bframe_args = _resolve_av1_bframe_args(options.encoder, av1_bframe_caps)
+
     cmd: list[str] = []
     if not errors:
         cmd = _assemble_command(
@@ -432,6 +460,7 @@ def build_encode_plan(
             pre_input_args=pre_input_args,
             vf_expr=scale_filter if scale_mode in ("hardware", "software") else "",
             hw_zero_copy=hw_zero_copy,
+            av1_bframe_args=av1_bframe_args,
         )
         # 若主命令走全硬件零拷贝（缩放或直通），预生成软件解码/缩放回退命令供 runner 无缝兜底
         if scale_mode == "hardware" and target_res is not None:
@@ -446,6 +475,7 @@ def build_encode_plan(
                 pre_input_args=[],
                 vf_expr=f"scale={target_res[0]}:{target_res[1]}:flags=lanczos",
                 hw_zero_copy=False,
+                av1_bframe_args=av1_bframe_args,
             )
         elif scale_mode == "hw_decode":
             fallback_cmd = _assemble_command(
@@ -459,6 +489,7 @@ def build_encode_plan(
                 pre_input_args=[],
                 vf_expr="",
                 hw_zero_copy=False,
+                av1_bframe_args=av1_bframe_args,
             )
 
     preview = subprocess.list2cmdline(cmd) if cmd else ""
@@ -478,6 +509,7 @@ def build_encode_plan(
         target_resolution=list(target_res) if target_res is not None else None,
         scale_mode=scale_mode,
         scale_filter=scale_filter,
+        av1_bframes_enabled=bool(av1_bframe_args),
         fallback_command=fallback_cmd,
         warnings=warnings,
         errors=errors,

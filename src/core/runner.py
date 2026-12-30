@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-"""FFmpeg 子进程调度、-progress 实时解析、全硬件失败回退与安全中止模块。"""
+"""FFmpeg 子进程调度、-progress 实时解析、多任务并发管理、全硬件失败回退与安全中止模块。"""
 
 from __future__ import annotations
 
@@ -43,6 +43,7 @@ class RunResult:
     error_message: str = ""
     fallback_used: bool = False
     fallback_reason: str = ""
+    max_percent: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -89,41 +90,92 @@ def _parse_int(raw: str, default: int = 0) -> int:
         return default
 
 
+def _terminate_process(proc: subprocess.Popen[str]) -> bool:
+    """安全中止单个 FFmpeg 子进程：先 terminate，2 秒超时后强制 kill。"""
+    if proc.poll() is not None:
+        return False
+    try:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)
+        return True
+    except OSError:
+        return False
+
+
 class FFmpegRunner:
-    """封装单个 FFmpeg 任务执行、进度流解析、硬件失败回退与安全中止。"""
+    """按 task_id 线程安全管理多个并发 FFmpeg 子进程、进度流解析、失败回退与安全中止。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._process: subprocess.Popen[str] | None = None
-        self._cancelled = False
+        self._processes: dict[str, subprocess.Popen[str]] = {}
+        self._cancelled_ids: set[str] = set()
 
     @property
     def is_running(self) -> bool:
         with self._lock:
-            return self._process is not None and self._process.poll() is None
+            return any(p.poll() is None for p in self._processes.values())
 
-    def cancel(self) -> bool:
-        """安全中止当前正在运行的 FFmpeg 进程，确保 Windows 下无残留。"""
+    @property
+    def active_task_ids(self) -> list[str]:
         with self._lock:
-            self._cancelled = True
-            proc = self._process
+            return [tid for tid, p in self._processes.items() if p.poll() is None]
 
-        if proc is None or proc.poll() is not None:
+    def cancel(self, task_id: str | None = None) -> bool:
+        """安全中止指定 task_id 的 FFmpeg 进程；未传 task_id 时兼容中止全部活跃进程。"""
+        if task_id is None:
+            return self.cancel_all() > 0
+
+        with self._lock:
+            self._cancelled_ids.add(task_id)
+            proc = self._processes.get(task_id)
+
+        if proc is None:
             return False
+        return _terminate_process(proc)
 
-        try:
-            proc.terminate()
+    def cancel_all(self) -> int:
+        """一次性安全中止所有活跃的 FFmpeg 进程，确保全部中止或关闭软件时无残留。"""
+        with self._lock:
+            tids = list(self._processes.keys())
+            for tid in tids:
+                self._cancelled_ids.add(tid)
+            procs = list(self._processes.values())
+
+        stopped = 0
+        # 先向所有进程发 terminate，再等待/必要时 kill，减少多进程串行等待时间
+        live: list[subprocess.Popen[str]] = []
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    live.append(proc)
+                except OSError:
+                    pass
+
+        deadline = time.perf_counter() + 2.0
+        for proc in live:
+            remaining = max(0.0, deadline - time.perf_counter())
             try:
-                proc.wait(timeout=2.0)
+                proc.wait(timeout=remaining)
+                stopped += 1
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2.0)
-        except OSError:
-            pass
-        return True
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                    stopped += 1
+                except OSError:
+                    pass
+            except OSError:
+                pass
+        return stopped
 
     def _execute_once(
         self,
+        task_id: str,
         command: list[str],
         duration_sec: float,
         out_path: Path,
@@ -131,6 +183,21 @@ class FFmpegRunner:
         throttle_ms: int,
         emit_error_progress: bool,
     ) -> RunResult:
+        with self._lock:
+            if task_id in self._cancelled_ids:
+                return RunResult(
+                    success=False,
+                    cancelled=True,
+                    return_code=-1,
+                    output_path=str(out_path),
+                    output_size_bytes=0,
+                    output_size_mb=0.0,
+                    elapsed_sec=0.0,
+                    avg_speed=0.0,
+                    error_message="任务已取消",
+                    max_percent=0.0,
+                )
+
         final_cmd = _inject_progress_flags(command)
         stderr_tail: deque[str] = deque(maxlen=60)
         t_start = time.perf_counter()
@@ -148,7 +215,27 @@ class FFmpegRunner:
         )
 
         with self._lock:
-            self._process = proc
+            if task_id in self._cancelled_ids:
+                # 防止在 Popen 创建窗口期收到取消信号导致漏杀
+                early_cancel = True
+            else:
+                self._processes[task_id] = proc
+                early_cancel = False
+
+        if early_cancel:
+            _terminate_process(proc)
+            return RunResult(
+                success=False,
+                cancelled=True,
+                return_code=-1,
+                output_path=str(out_path),
+                output_size_bytes=0,
+                output_size_mb=0.0,
+                elapsed_sec=round(time.perf_counter() - t_start, 2),
+                avg_speed=0.0,
+                error_message="任务已取消",
+                max_percent=0.0,
+            )
 
         def _drain_stderr() -> None:
             assert proc.stderr is not None
@@ -163,6 +250,7 @@ class FFmpegRunner:
         out_time_sec = 0.0
         speed = 0.0
         total_size_bytes = 0
+        max_percent = 0.0
         last_emit = 0.0
         throttle_sec = max(0.0, throttle_ms / 1000.0)
 
@@ -191,14 +279,17 @@ class FFmpegRunner:
                 elif key == "progress":
                     now = time.perf_counter()
                     is_end = val == "end"
+                    percent = (
+                        100.0
+                        if is_end
+                        else min(99.9, (out_time_sec / duration_sec) * 100.0)
+                        if duration_sec > 0
+                        else 0.0
+                    )
+                    if percent > max_percent:
+                        max_percent = percent
+
                     if on_progress and (is_end or (now - last_emit) >= throttle_sec):
-                        percent = (
-                            100.0
-                            if is_end
-                            else min(99.9, (out_time_sec / duration_sec) * 100.0)
-                            if duration_sec > 0
-                            else 0.0
-                        )
                         eta_sec: float | None = None
                         if is_end:
                             eta_sec = 0.0
@@ -222,8 +313,8 @@ class FFmpegRunner:
             stderr_thread.join(timeout=2.0)
         finally:
             with self._lock:
-                cancelled = self._cancelled
-                self._process = None
+                cancelled = task_id in self._cancelled_ids
+                self._processes.pop(task_id, None)
 
         elapsed_sec = round(time.perf_counter() - t_start, 2)
         avg_speed = round(duration_sec / elapsed_sec, 2) if elapsed_sec > 0 and duration_sec > 0 else 0.0
@@ -263,6 +354,7 @@ class FFmpegRunner:
             elapsed_sec=elapsed_sec,
             avg_speed=avg_speed,
             error_message=error_message,
+            max_percent=round(max_percent, 1),
         )
 
     def run(
@@ -274,45 +366,53 @@ class FFmpegRunner:
         throttle_ms: int = 300,
         fallback_command: list[str] | None = None,
         on_fallback: FallbackCallback | None = None,
+        task_id: str = "default",
     ) -> RunResult:
         """执行 FFmpeg 命令；若全硬件管线非零退出（非用户取消）且存在回退命令，则自动无缝重试一次。"""
         out_path = Path(output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
         with self._lock:
-            self._cancelled = False
+            self._cancelled_ids.discard(task_id)
 
-        has_fallback = bool(fallback_command)
-        first = self._execute_once(
-            command=command,
-            duration_sec=duration_sec,
-            out_path=out_path,
-            on_progress=on_progress,
-            throttle_ms=throttle_ms,
-            emit_error_progress=not has_fallback,
-        )
-
-        if first.success or first.cancelled or not fallback_command:
-            return first
-
-        # 清理失败产生的残缺/空输出文件
         try:
-            if out_path.is_file():
-                out_path.unlink()
-        except OSError:
-            pass
+            has_fallback = bool(fallback_command)
+            first = self._execute_once(
+                task_id=task_id,
+                command=command,
+                duration_sec=duration_sec,
+                out_path=out_path,
+                on_progress=on_progress,
+                throttle_ms=throttle_ms,
+                emit_error_progress=not has_fallback,
+            )
 
-        if on_fallback:
-            on_fallback("该片源已自动回退为软件缩放")
+            if first.success or first.cancelled or not fallback_command:
+                return first
 
-        retry = self._execute_once(
-            command=fallback_command,
-            duration_sec=duration_sec,
-            out_path=out_path,
-            on_progress=on_progress,
-            throttle_ms=throttle_ms,
-            emit_error_progress=True,
-        )
-        retry.fallback_used = True
-        retry.fallback_reason = first.error_message
-        return retry
+            # 清理失败产生的残缺/空输出文件
+            try:
+                if out_path.is_file():
+                    out_path.unlink()
+            except OSError:
+                pass
+
+            if on_fallback:
+                on_fallback("该片源已自动回退为软件缩放")
+
+            retry = self._execute_once(
+                task_id=task_id,
+                command=fallback_command,
+                duration_sec=duration_sec,
+                out_path=out_path,
+                on_progress=on_progress,
+                throttle_ms=throttle_ms,
+                emit_error_progress=True,
+            )
+            retry.fallback_used = True
+            retry.fallback_reason = first.error_message
+            return retry
+        finally:
+            with self._lock:
+                self._cancelled_ids.discard(task_id)
+                self._processes.pop(task_id, None)

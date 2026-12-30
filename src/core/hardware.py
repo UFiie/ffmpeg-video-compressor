@@ -18,7 +18,7 @@ from typing import Any
 from . import get_project_root, get_subprocess_kwargs, resolve_binary
 
 # 缓存结构版本号：新增硬件能力字段或调整探测参数时递增，自动触发旧 config.json 重测
-CACHE_SCHEMA_VERSION = 3
+CACHE_SCHEMA_VERSION = 4
 
 # 按优先级排列的探测清单：(encoder, vendor, codec, is_hardware)
 ENCODER_SPECS: list[tuple[str, str, str, bool]] = [
@@ -69,6 +69,13 @@ HW_SCALE_PROBES: dict[str, dict[str, Any]] = {
         ],
         "encoders": ["hevc_amf", "av1_amf", "h264_amf"],
     },
+}
+
+
+# AV1 硬件编码器 B 帧能力探测参数（通过 0.2s 虚拟帧实测，避免不支持的架构报错）
+AV1_BFRAME_PROBES: dict[str, list[str]] = {
+    "av1_amf": ["-max_b_frames", "3", "-bf", "2"],
+    "av1_nvenc": ["-bf", "3"],
 }
 
 
@@ -293,6 +300,99 @@ def _probe_all_hw_scales(
     return {vk: results[vk] for vk in HW_SCALE_PROBES}
 
 
+def _probe_single_av1_bframe(
+    ffmpeg_path: str,
+    encoder: str,
+    bframe_args: list[str],
+    available_encoders: set[str],
+    timeout_sec: float = 8.0,
+) -> dict[str, Any]:
+    if encoder not in available_encoders:
+        return {
+            "available": False,
+            "args": [],
+            "elapsed_ms": 0.0,
+            "error": "本机无该 AV1 硬件编码器",
+        }
+
+    cmd = [
+        ffmpeg_path,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=1280x720:d=0.2",
+        "-c:v",
+        encoder,
+        *bframe_args,
+        "-f",
+        "null",
+        "-",
+    ]
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            **get_subprocess_kwargs(),
+        )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        ok = proc.returncode == 0
+        err = (
+            ""
+            if ok
+            else (proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exit {proc.returncode}")
+        )
+    except subprocess.TimeoutExpired:
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        ok = False
+        err = f"probe timeout ({timeout_sec}s)"
+    except OSError as exc:
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        ok = False
+        err = str(exc)
+
+    return {
+        "available": ok,
+        "args": list(bframe_args) if ok else [],
+        "elapsed_ms": elapsed_ms,
+        "error": err,
+    }
+
+
+def _probe_all_av1_bframes(
+    ffmpeg_path: str,
+    available_encoders: list[str],
+    timeout_sec: float = 8.0,
+) -> dict[str, dict[str, Any]]:
+    avail_set = set(available_encoders)
+    results: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=len(AV1_BFRAME_PROBES)) as executor:
+        futures = {
+            executor.submit(
+                _probe_single_av1_bframe,
+                ffmpeg_path,
+                enc,
+                args,
+                avail_set,
+                timeout_sec,
+            ): enc
+            for enc, args in AV1_BFRAME_PROBES.items()
+        }
+        for future in as_completed(futures):
+            enc = futures[future]
+            results[enc] = future.result()
+    return {enc: results[enc] for enc in AV1_BFRAME_PROBES}
+
+
 def _select_recommended_encoder(available_encoders: list[str]) -> str:
     """默认优先选中本机可用的 hevc_* 硬编，其次其他硬编，最后 CPU 兜底。"""
     for enc in available_encoders:
@@ -327,6 +427,7 @@ def _is_cache_valid(record: Any) -> bool:
         isinstance(record, dict)
         and record.get("schema_version") == CACHE_SCHEMA_VERSION
         and isinstance(record.get("hw_scale"), dict)
+        and isinstance(record.get("av1_bframes"), dict)
         and isinstance(record.get("available_encoders"), list)
     )
 
@@ -366,8 +467,13 @@ def detect_hardware(
     available_encoders = [r["encoder"] for r in ordered_results if r["available"]]
     recommended = _select_recommended_encoder(available_encoders)
 
-    # 实测各可用硬编阵营的零拷贝硬件缩放能力
-    hw_scale = _probe_all_hw_scales(ffmpeg_path, available_encoders, timeout_sec)
+    # 并发实测各可用硬编阵营的零拷贝硬件缩放能力与 AV1 B 帧能力
+    with ThreadPoolExecutor(max_workers=2) as extra_pool:
+        fut_scale = extra_pool.submit(_probe_all_hw_scales, ffmpeg_path, available_encoders, timeout_sec)
+        fut_bframes = extra_pool.submit(_probe_all_av1_bframes, ffmpeg_path, available_encoders, timeout_sec)
+        hw_scale = fut_scale.result()
+        av1_bframes = fut_bframes.result()
+
     total_elapsed_sec = round(time.perf_counter() - t_start, 3)
 
     host_record: dict[str, Any] = {
@@ -377,6 +483,7 @@ def detect_hardware(
         "available_encoders": available_encoders,
         "recommended_encoder": recommended,
         "hw_scale": hw_scale,
+        "av1_bframes": av1_bframes,
         "probe_duration_sec": total_elapsed_sec,
         "detected_at": datetime.now(timezone.utc).isoformat(),
         "details": ordered_results,
