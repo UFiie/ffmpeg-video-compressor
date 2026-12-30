@@ -43,6 +43,7 @@
       concurrency_mode: "auto",
     },
     manualCmdEnabled: false,
+    affinityManualOpen: false, // 仅手工启用亲和性时展开详情
     lastAutoCommand: "",
     previewTimer: null,
     taskSyncTimer: null,
@@ -402,15 +403,19 @@
 
   function updateAffinityControl() {
     const wrap = $("affinity-wrap");
+    const toggleWrap = $("affinity-toggle-wrap");
+    const enableCb = $("affinity-enable-checkbox");
+    const details = $("affinity-details");
     const grid = $("affinity-grid");
     const desc = $("affinity-desc");
     const summary = $("affinity-summary");
-    if (!wrap || !grid || !desc || !summary) return;
+    if (!wrap || !enableCb || !details || !grid || !desc || !summary) return;
 
     const activeOpts = getActiveOptions();
     // 仅在选择 CPU 软件编码时显示亲和性配置
     if (getEncoderVendor(activeOpts.encoder) !== "cpu") {
       wrap.classList.add("hidden");
+      state.affinityManualOpen = false;
       return;
     }
     wrap.classList.remove("hidden");
@@ -424,6 +429,39 @@
     const selected = new Set(
       Array.isArray(activeOpts.cpu_affinity) ? activeOpts.cpu_affinity : []
     );
+    const validSelected = cpus.filter((c) => selected.has(c));
+
+    // 仅在手工启用开关或已有手工选定的 CPU 时展开详情，默认折叠
+    const expanded = supported && (validSelected.length > 0 || state.affinityManualOpen);
+    enableCb.checked = expanded;
+    enableCb.disabled = !supported;
+    details.classList.toggle("hidden", !expanded);
+    wrap.classList.toggle("expanded", expanded);
+    wrap.classList.toggle("disabled", !supported);
+    if (toggleWrap) toggleWrap.classList.toggle("disabled", !supported);
+
+    const selectedTypes = new Set(
+      validSelected.map((c) => typeMap[String(c)]).filter(Boolean)
+    );
+    if (validSelected.length === 0) {
+      summary.textContent = expanded
+        ? supported
+          ? "已展开 · 请勾选逻辑 CPU；未勾选仍为自动调度"
+          : hw.affinity_note || "当前平台不支持设置 CPU 亲和性"
+        : "未限制 · 自动调度";
+    } else if (validSelected.length === cpus.length) {
+      summary.textContent = `已全选 ${cpus.length} 核 · 等同自动调度`;
+    } else if (
+      selectedTypes.size === 1 &&
+      (selectedTypes.has("P") || selectedTypes.has("E"))
+    ) {
+      const label = selectedTypes.has("P") ? "P 核" : "E 核";
+      summary.textContent = `已绑定 ${validSelected.length} 个${label}：${formatCpuList(validSelected)}`;
+    } else {
+      summary.textContent = `已绑定 ${validSelected.length}/${cpus.length}：${formatCpuList(validSelected)}`;
+    }
+
+    if (!expanded) return;
 
     grid.innerHTML = "";
     cpus.forEach((cpu) => {
@@ -447,23 +485,6 @@
       grid.appendChild(chip);
     });
 
-    const validSelected = cpus.filter((c) => selected.has(c));
-    const selectedTypes = new Set(
-      validSelected.map((c) => typeMap[String(c)]).filter(Boolean)
-    );
-    if (validSelected.length === 0) {
-      summary.textContent = "未限制 · 自动调度";
-    } else if (validSelected.length === cpus.length) {
-      summary.textContent = `已全选 ${cpus.length} 核 · 等同自动调度`;
-    } else if (
-      selectedTypes.size === 1 &&
-      (selectedTypes.has("P") || selectedTypes.has("E"))
-    ) {
-      const label = selectedTypes.has("P") ? "P 核" : "E 核";
-      summary.textContent = `已绑定 ${validSelected.length} 个${label}：${formatCpuList(validSelected)}`;
-    } else {
-      summary.textContent = `已绑定 ${validSelected.length}/${cpus.length}：${formatCpuList(validSelected)}`;
-    }
     desc.textContent = supported
       ? hybrid
         ? `${coreTypes.note || "已识别 P/E 核"}；可用一键按钮选中 P 核或 E 核`
@@ -471,7 +492,6 @@
           ? `${hw.affinity_note}；勾选后仅允许 FFmpeg 在所选逻辑 CPU 上运行`
           : "勾选后仅允许 FFmpeg 在所选逻辑 CPU 上运行；未勾选为自动调度"
       : hw.affinity_note || "当前平台不支持设置 CPU 亲和性";
-    wrap.classList.toggle("disabled", !supported);
 
     const pBtn = $("btn-affinity-p");
     const eBtn = $("btn-affinity-e");
@@ -740,6 +760,8 @@
     $("output-dir-input").value = o.output_dir || "";
     const concSel = $("concurrency-select");
     if (concSel) concSel.value = state.options.concurrency_mode || "auto";
+    // 切换任务/范围时回到默认折叠，仅当该任务已有手工选定 CPU 才展开
+    state.affinityManualOpen = false;
     updateHwScaleControl();
     renderScopeBar();
   }
@@ -1297,6 +1319,15 @@
       updateActiveOption({ enable_avx512: Boolean(e.target.checked) }, { rerenderQueue: true });
     });
 
+    $("affinity-enable-checkbox").addEventListener("change", (e) => {
+      const on = Boolean(e.target.checked);
+      state.affinityManualOpen = on;
+      if (!on) {
+        updateActiveOption({ cpu_affinity: [] }, { rerenderQueue: true });
+      }
+      updateAffinityControl();
+    });
+
     $("affinity-grid").addEventListener("change", (e) => {
       if (!e.target.matches('input[type="checkbox"]')) return;
       const checked = Array.from(
@@ -1308,23 +1339,27 @@
 
     $("btn-affinity-p").addEventListener("click", () => {
       const cpus = (state.hardware && state.hardware.cpu_core_types && state.hardware.cpu_core_types.p_cpus) || [];
+      state.affinityManualOpen = true;
       updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
       updateAffinityControl();
     });
 
     $("btn-affinity-e").addEventListener("click", () => {
       const cpus = (state.hardware && state.hardware.cpu_core_types && state.hardware.cpu_core_types.e_cpus) || [];
+      state.affinityManualOpen = true;
       updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
       updateAffinityControl();
     });
 
     $("btn-affinity-all").addEventListener("click", () => {
       const cpus = (state.hardware && state.hardware.logical_cpus) || [];
+      state.affinityManualOpen = true;
       updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
       updateAffinityControl();
     });
 
     $("btn-affinity-clear").addEventListener("click", () => {
+      state.affinityManualOpen = false;
       updateActiveOption({ cpu_affinity: [] }, { rerenderQueue: true });
       updateAffinityControl();
     });

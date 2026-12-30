@@ -336,19 +336,27 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
               </span>
             </label>
 
-            <!-- 仅在选择 CPU 软件编码时显示 -->
+            <!-- 仅在选择 CPU 软件编码时显示；详情仅在手工启用/选定时展开 -->
             <div class="affinity-box hidden" id="affinity-wrap">
-              <div class="affinity-head">
-                <span class="affinity-title">CPU 亲和性（绑定逻辑 CPU）</span>
-                <span class="affinity-note" id="affinity-summary">未限制 · 自动调度</span>
-              </div>
-              <div class="affinity-desc" id="affinity-desc">勾选允许 FFmpeg 使用的逻辑 CPU；未勾选为自动</div>
-              <div class="affinity-grid" id="affinity-grid"></div>
-              <div class="affinity-actions">
-                <button type="button" id="btn-affinity-p" class="btn btn-ghost btn-sm affinity-quick-btn hidden">一键选 P 核</button>
-                <button type="button" id="btn-affinity-e" class="btn btn-ghost btn-sm affinity-quick-btn hidden">一键选 E 核</button>
-                <button type="button" id="btn-affinity-all" class="btn btn-ghost btn-sm">全选</button>
-                <button type="button" id="btn-affinity-clear" class="btn btn-ghost btn-sm">清空（自动）</button>
+              <label class="hw-scale-toggle affinity-toggle" id="affinity-toggle-wrap">
+                <input type="checkbox" id="affinity-enable-checkbox" />
+                <span class="hw-scale-text">
+                  <span class="hw-scale-title">手动指定 CPU 亲和性</span>
+                  <span class="hw-scale-desc" id="affinity-summary">未限制 · 自动调度</span>
+                </span>
+                <svg class="chevron affinity-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </label>
+              <div class="affinity-details hidden" id="affinity-details">
+                <div class="affinity-desc" id="affinity-desc">勾选允许 FFmpeg 使用的逻辑 CPU；未勾选为自动</div>
+                <div class="affinity-grid" id="affinity-grid"></div>
+                <div class="affinity-actions">
+                  <button type="button" id="btn-affinity-p" class="btn btn-ghost btn-sm affinity-quick-btn hidden">一键选 P 核</button>
+                  <button type="button" id="btn-affinity-e" class="btn btn-ghost btn-sm affinity-quick-btn hidden">一键选 E 核</button>
+                  <button type="button" id="btn-affinity-all" class="btn btn-ghost btn-sm">全选</button>
+                  <button type="button" id="btn-affinity-clear" class="btn btn-ghost btn-sm">清空（自动）</button>
+                </div>
               </div>
             </div>
 
