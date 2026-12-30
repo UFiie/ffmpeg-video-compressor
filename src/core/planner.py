@@ -292,7 +292,8 @@ def _build_video_args(
         if avx512_enabled:
             params.append("asm=avx512")
         if rate_control == "cbr":
-            params.append("nal-hrd=cbr")
+            # nal-hrd 为 x264 专有参数，x265 会报 Unknown option；x265 用 hrd=1 启用 VBV/HRD
+            params.append("nal-hrd=cbr" if encoder == "libx264" else "hrd=1")
         if params:
             flag = "-x264-params" if encoder == "libx264" else "-x265-params"
             cpu_param_args = [flag, ",".join(params)]
@@ -332,6 +333,7 @@ def _build_video_args(
             args.extend([
                 "-b:v", f"{v}k",
                 "-maxrate", f"{maxrate}k",
+                "-bufsize", f"{bufsize}k",
                 "-preset", preset,
                 "-look_ahead", "1",
             ])
