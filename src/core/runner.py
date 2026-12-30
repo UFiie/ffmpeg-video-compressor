@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 import time
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import get_subprocess_kwargs
+from .affinity import apply_affinity, get_logical_cpus
 
 
 @dataclass
@@ -44,6 +46,7 @@ class RunResult:
     fallback_used: bool = False
     fallback_reason: str = ""
     max_percent: float = 0.0
+    affinity_error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -182,6 +185,7 @@ class FFmpegRunner:
         on_progress: ProgressCallback | None,
         throttle_ms: int,
         emit_error_progress: bool,
+        cpu_affinity: list[int] | None = None,
     ) -> RunResult:
         with self._lock:
             if task_id in self._cancelled_ids:
@@ -201,6 +205,7 @@ class FFmpegRunner:
         final_cmd = _inject_progress_flags(command)
         stderr_tail: deque[str] = deque(maxlen=60)
         t_start = time.perf_counter()
+        affinity_error = ""
 
         proc = subprocess.Popen(
             final_cmd,
@@ -235,7 +240,27 @@ class FFmpegRunner:
                 avg_speed=0.0,
                 error_message="任务已取消",
                 max_percent=0.0,
+                affinity_error=affinity_error,
             )
+
+        affinity_stop = threading.Event()
+        if cpu_affinity:
+            available_cpus, _ = get_logical_cpus()
+            _, affinity_error = apply_affinity(proc, cpu_affinity, available_cpus)
+            if not affinity_error and os.name == "nt":
+                # libx265 初始化线程池时会用整个 NUMA 节点的掩码调用
+                # SetThreadGroupAffinity，Windows 会因此自动放大进程亲和性掩码。
+                # 在进程运行期间持续重申进程掩码，确保所有线程被约束在用户选定核心上。
+                def _maintain_affinity() -> None:
+                    start = time.perf_counter()
+                    while not affinity_stop.wait(
+                        0.05 if time.perf_counter() - start < 3.0 else 0.5
+                    ):
+                        if proc.poll() is not None:
+                            break
+                        apply_affinity(proc, cpu_affinity, available_cpus)
+
+                threading.Thread(target=_maintain_affinity, daemon=True).start()
 
         def _drain_stderr() -> None:
             assert proc.stderr is not None
@@ -312,6 +337,7 @@ class FFmpegRunner:
             return_code = proc.wait()
             stderr_thread.join(timeout=2.0)
         finally:
+            affinity_stop.set()
             with self._lock:
                 cancelled = task_id in self._cancelled_ids
                 self._processes.pop(task_id, None)
@@ -355,6 +381,7 @@ class FFmpegRunner:
             avg_speed=avg_speed,
             error_message=error_message,
             max_percent=round(max_percent, 1),
+            affinity_error=affinity_error,
         )
 
     def run(
@@ -367,6 +394,7 @@ class FFmpegRunner:
         fallback_command: list[str] | None = None,
         on_fallback: FallbackCallback | None = None,
         task_id: str = "default",
+        cpu_affinity: list[int] | None = None,
     ) -> RunResult:
         """执行 FFmpeg 命令；若全硬件管线非零退出（非用户取消）且存在回退命令，则自动无缝重试一次。"""
         out_path = Path(output_path)
@@ -385,6 +413,7 @@ class FFmpegRunner:
                 on_progress=on_progress,
                 throttle_ms=throttle_ms,
                 emit_error_progress=not has_fallback,
+                cpu_affinity=cpu_affinity,
             )
 
             if first.success or first.cancelled or not fallback_command:
@@ -408,9 +437,11 @@ class FFmpegRunner:
                 on_progress=on_progress,
                 throttle_ms=throttle_ms,
                 emit_error_progress=True,
+                cpu_affinity=cpu_affinity,
             )
             retry.fallback_used = True
             retry.fallback_reason = first.error_message
+            retry.affinity_error = first.affinity_error or retry.affinity_error
             return retry
         finally:
             with self._lock:
