@@ -1572,6 +1572,14 @@ body {
   margin-top: 8px;
 }
 
+.prefs-reset-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
 .affinity-quick-btn {
   border-color: rgba(245, 158, 11, 0.35);
   color: #fcd34d;
@@ -1677,6 +1685,30 @@ body {
 .cmd-footnote code {
   font-family: var(--font-mono);
   color: var(--text-secondary);
+}
+
+/* ==================== 底部低调开源链接 ==================== */
+.app-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 3px 18px 5px;
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.app-footer-link {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.72;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.app-footer-link:hover {
+  color: var(--text-secondary);
+  opacity: 1;
+  text-decoration: underline;
 }
 
 /* ==================== 拖放遮罩 & Toast ==================== */

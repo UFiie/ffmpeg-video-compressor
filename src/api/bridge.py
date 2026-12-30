@@ -28,7 +28,13 @@ from src.core.affinity import (
     normalize_cpu_affinity,
 )
 from src.core.hardware import detect_hardware, get_config_path
-from src.core.planner import EncodeOptions, build_encode_plan
+from src.core.planner import (
+    ENCODING_PRESETS,
+    EncodeOptions,
+    build_encode_plan,
+    normalize_encoding_preset,
+    normalize_rate_control,
+)
 from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
 from src.core.runner import FFmpegRunner, ProgressInfo
 from src.core.updater import FFmpegUpdater, check_ffmpeg_update, get_ffmpeg_info
@@ -54,6 +60,8 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "enable_hw_scale": True,
     "enable_avx512": False,
     "cpu_affinity": [],
+    "encoding_preset": "balanced",
+    "rate_control": "abr_1pass",
     "concurrency_mode": "auto",
 }
 
@@ -76,6 +84,8 @@ TASK_OPTION_KEYS: tuple[str, ...] = (
     "enable_hw_scale",
     "enable_avx512",
     "cpu_affinity",
+    "encoding_preset",
+    "rate_control",
 )
 
 
@@ -223,6 +233,8 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
     output_ext = raw_ext if raw_ext in (".mp4", ".mkv") else ".mp4"
     enable_hw_scale = bool(data.get("enable_hw_scale", True))
     enable_avx512 = bool(data.get("enable_avx512", False))
+    encoding_preset = normalize_encoding_preset(data.get("encoding_preset"))
+    rate_control = normalize_rate_control(data.get("rate_control"))
     available_cpus, _ = get_logical_cpus()
     cpu_affinity = normalize_cpu_affinity(data.get("cpu_affinity"), available_cpus)
 
@@ -239,6 +251,8 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
         enable_hw_scale=enable_hw_scale,
         enable_avx512=enable_avx512,
         cpu_affinity=cpu_affinity,
+        encoding_preset=encoding_preset,
+        rate_control=rate_control,
     )
 
 
@@ -311,6 +325,8 @@ class AppBridge:
                 pass
         available_cpus, _ = get_logical_cpus()
         prefs["cpu_affinity"] = normalize_cpu_affinity(prefs.get("cpu_affinity"), available_cpus)
+        prefs["encoding_preset"] = normalize_encoding_preset(prefs.get("encoding_preset"))
+        prefs["rate_control"] = normalize_rate_control(prefs.get("rate_control"))
         return prefs
 
     def save_preferences(self, prefs: dict[str, Any]) -> dict[str, Any]:
@@ -330,6 +346,10 @@ class AppBridge:
                 elif key == "cpu_affinity":
                     available_cpus, _ = get_logical_cpus()
                     merged[key] = normalize_cpu_affinity(prefs[key], available_cpus)
+                elif key == "encoding_preset":
+                    merged[key] = normalize_encoding_preset(prefs[key])
+                elif key == "rate_control":
+                    merged[key] = normalize_rate_control(prefs[key])
                 else:
                     merged[key] = prefs[key]
         data["preferences"] = merged
@@ -342,6 +362,27 @@ class AppBridge:
         normalized = _normalize_concurrency_mode(mode)
         self.save_preferences({"concurrency_mode": normalized})
         return {"ok": True, "concurrency_mode": normalized}
+
+    def reset_preferences(self) -> dict[str, Any]:
+        """将全局偏好恢复为默认值（保留硬件探测缓存，不影响队列中的任务）。"""
+        cfg_path = get_config_path()
+        data: dict[str, Any] = {}
+        if cfg_path.is_file():
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                data = {}
+        prefs = dict(DEFAULT_PREFERENCES)
+        prefs["encoding_preset"] = normalize_encoding_preset(prefs["encoding_preset"])
+        prefs["encoder"] = (self._hardware_info or {}).get("recommended_encoder", "libx265")
+        data["preferences"] = prefs
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {
+            "ok": True,
+            "preferences": self._load_preferences(),
+            "encoding_presets": list(ENCODING_PRESETS),
+        }
 
     def init_state(self) -> dict[str, Any]:
         """前端启动初始化：读取硬件缓存（无缓存时自动探测）、偏好与当前队列。"""
@@ -605,6 +646,8 @@ class AppBridge:
         )
         res = plan.to_dict()
         res["cpu_avx512"] = cpu_avx512
+        res["encoding_preset"] = plan.encoding_preset
+        res["rate_control"] = plan.rate_control
         res["logical_cpus"] = logical_cpus
         res["cpu_core_types"] = get_cpu_core_types(logical_cpus)
         res["affinity_supported"] = affinity_supported()
@@ -1083,6 +1126,7 @@ class AppBridge:
                     on_fallback=_on_fallback,
                     task_id=task.id,
                     cpu_affinity=[] if use_custom else plan.affinity_cpus,
+                    first_pass_command=None if use_custom else (plan.first_pass_command or None),
                 )
 
                 if result.affinity_error:

@@ -17,7 +17,35 @@
     "enable_hw_scale",
     "enable_avx512",
     "cpu_affinity",
+    "encoding_preset",
+    "rate_control",
   ];
+
+  const ENCODING_PRESET_LABELS = {
+    ultrafast: "最快",
+    fast: "偏快",
+    balanced: "均衡",
+    slow: "高压缩率",
+    slower: "极致压缩率",
+  };
+  const ENCODING_PRESET_HINTS = {
+    ultrafast: "速度最快，但同体积下画质损失最大；硬件编码差异较小",
+    fast: "压制更快，同体积下画质略低于均衡",
+    balanced: "目标体积固定，预设越高同体积画质越好、耗时越长",
+    slow: "同体积下画质更好，CPU 软编耗时明显增加",
+    slower: "极限压缩效率，CPU 软编耗时最长，建议小片源使用",
+  };
+
+  const RATE_CONTROL_LABELS = {
+    abr_1pass: "动态平均",
+    abr_2pass: "两遍动态",
+    cbr: "恒定码率",
+  };
+  const RATE_CONTROL_HINTS = {
+    abr_1pass: "按平均码率分配，简单画面省下的比特让给复杂画面",
+    abr_2pass: "先分析全片再编码，体积更准、静止+翻页类画面画质更好，耗时约增加 30–50%",
+    cbr: "恒定码率输出，静止画面也会填满码率；仅适合严格恒定带宽场景，同体积画质通常低于动态平均",
+  };
 
   const state = {
     hostname: "",
@@ -44,6 +72,8 @@
       enable_hw_scale: true,
       enable_avx512: false,
       cpu_affinity: [],
+      encoding_preset: "balanced",
+      rate_control: "abr_1pass",
       concurrency_mode: "auto",
     },
     manualCmdEnabled: false,
@@ -518,6 +548,19 @@
       : "当前 CPU 不支持 AVX-512（或 FFmpeg 实测未通过），无法启用";
   }
 
+  function updateRateControlControl() {
+    const wrap = $("rate-control-wrap");
+    if (!wrap) return;
+    const activeOpts = getActiveOptions();
+    const isCpu = getEncoderVendor(activeOpts.encoder) === "cpu";
+    const isTarget = (activeOpts.mode || "target_size") === "target_size";
+    wrap.classList.toggle("hidden", !(isCpu && isTarget));
+    const key = RATE_CONTROL_LABELS[activeOpts.rate_control] ? activeOpts.rate_control : "abr_1pass";
+    $("rate-control-select").value = key;
+    $("rate-control-badge").textContent = RATE_CONTROL_LABELS[key];
+    $("rate-control-hint").textContent = RATE_CONTROL_HINTS[key];
+  }
+
   function updateAffinityControl() {
     const wrap = $("affinity-wrap");
     const toggleWrap = $("affinity-toggle-wrap");
@@ -633,6 +676,7 @@
   function updateHwScaleControl() {
     updateAvx512Control();
     updateAffinityControl();
+    updateRateControlControl();
     const cb = $("hw-scale-checkbox");
     const wrap = $("hw-scale-toggle-wrap");
     const desc = $("hw-scale-desc");
@@ -914,6 +958,16 @@
 
     $("quality-range").value = o.quality;
     renderQualityBadge(Number(o.quality));
+
+    const presetKey = ENCODING_PRESET_LABELS[o.encoding_preset] ? o.encoding_preset : "balanced";
+    $("encoding-preset-select").value = presetKey;
+    $("encoding-preset-badge").textContent = ENCODING_PRESET_LABELS[presetKey];
+    $("encoding-preset-hint").textContent = ENCODING_PRESET_HINTS[presetKey];
+
+    const rateKey = RATE_CONTROL_LABELS[o.rate_control] ? o.rate_control : "abr_1pass";
+    $("rate-control-select").value = rateKey;
+    $("rate-control-badge").textContent = RATE_CONTROL_LABELS[rateKey];
+    $("rate-control-hint").textContent = RATE_CONTROL_HINTS[rateKey];
 
     $("resolution-select").value = o.resolution || "original";
     $("fps-select").value = o.max_fps ? String(o.max_fps) : "original";
@@ -1497,6 +1551,38 @@
       updateActiveOption({ quality: q });
     });
 
+    // 编码预设 / 压缩效率（目标体积模式）
+    $("encoding-preset-select").addEventListener("change", (e) => {
+      const key = ENCODING_PRESET_LABELS[e.target.value] ? e.target.value : "balanced";
+      $("encoding-preset-badge").textContent = ENCODING_PRESET_LABELS[key];
+      $("encoding-preset-hint").textContent = ENCODING_PRESET_HINTS[key];
+      updateActiveOption({ encoding_preset: key }, { rerenderQueue: true });
+    });
+
+    // 码率控制模式（仅目标体积 + CPU 软编可见）
+    $("rate-control-select").addEventListener("change", (e) => {
+      const key = RATE_CONTROL_LABELS[e.target.value] ? e.target.value : "abr_1pass";
+      $("rate-control-badge").textContent = RATE_CONTROL_LABELS[key];
+      $("rate-control-hint").textContent = RATE_CONTROL_HINTS[key];
+      updateActiveOption({ rate_control: key }, { rerenderQueue: true });
+    });
+
+    // 恢复全局默认偏好（保留硬件缓存，不影响队列任务）
+    $("btn-reset-prefs").addEventListener("click", async () => {
+      await flushPendingTaskSync();
+      const res = await getApi().reset_preferences();
+      if (res && res.ok && res.preferences) {
+        Object.assign(state.options, res.preferences);
+        state.editScope = "global";
+        renderQueue();
+        syncFormFromOptions();
+        schedulePreview();
+        showToast("已恢复默认偏好设置", "success");
+      } else {
+        showToast("恢复默认偏好失败", "error");
+      }
+    });
+
     // 高级选项与对照表内联设置
     $("resolution-select").addEventListener("change", (e) => {
       updateActiveOption({ resolution: e.target.value }, { rerenderQueue: true });
@@ -1667,6 +1753,16 @@
     $("btn-ff-open-page").addEventListener("click", async () => {
       const url = (state.ffmpegInfo && state.ffmpegInfo.download_page_url) || "https://www.gyan.dev/ffmpeg/builds/";
       await getApi().open_external_url(url);
+    });
+
+    $("github-link").addEventListener("click", async (event) => {
+      event.preventDefault();
+      const url = "https://github.com/UFiie/ffmpeg-video-compressor";
+      try {
+        await getApi().open_external_url(url);
+      } catch (_) {
+        window.open(url, "_blank", "noopener");
+      }
     });
 
     $("btn-ff-check").addEventListener("click", async () => {
