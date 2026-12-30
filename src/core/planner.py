@@ -40,6 +40,7 @@ class EncodeOptions:
     output_dir: str | None = None
     output_ext: str = ".mp4"  # ".mp4" | ".mkv"
     enable_hw_scale: bool = True
+    enable_avx512: bool = False
 
 
 @dataclass
@@ -59,6 +60,7 @@ class EncodePlan:
     scale_mode: str = "none"  # "hardware" | "hw_decode" | "software" | "none"
     scale_filter: str = ""
     av1_bframes_enabled: bool = False
+    avx512_enabled: bool = False
     fallback_command: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -192,9 +194,17 @@ def _build_video_args(
     quality: int,
     hw_zero_copy: bool = False,
     av1_bframe_args: list[str] | None = None,
+    avx512_enabled: bool = False,
 ) -> list[str]:
     """生成 NVENC / AMF / QSV / CPU 四个阵营的视频编码参数。"""
     extra_bf = list(av1_bframe_args) if av1_bframe_args else []
+    # CPU 软编显式指定 AVX-512 汇编优化（配合全局 -cpuflags +avx512）
+    avx512_args: list[str] = []
+    if avx512_enabled and vendor == "cpu":
+        if encoder == "libx264":
+            avx512_args = ["-x264-params", "asm=avx512"]
+        elif encoder == "libx265":
+            avx512_args = ["-x265-params", "asm=avx512"]
 
     if mode == "target_size":
         assert target_video_kbps is not None
@@ -241,6 +251,7 @@ def _build_video_args(
             "-b:v", f"{v}k",
             "-maxrate", f"{maxrate}k",
             "-preset", "medium",
+            *avx512_args,
         ]
 
     # quality 模式（画质优先）
@@ -262,7 +273,7 @@ def _build_video_args(
             args.extend(["-pix_fmt", "nv12"])
         args.extend(["-global_quality", str(q), "-preset", "medium"])
         return args
-    return ["-c:v", encoder, "-crf", str(q), "-preset", "medium"]
+    return ["-c:v", encoder, "-crf", str(q), "-preset", "medium", *avx512_args]
 
 
 def _build_hw_decode_args(
@@ -331,8 +342,11 @@ def _assemble_command(
     vf_expr: str,
     hw_zero_copy: bool,
     av1_bframe_args: list[str] | None = None,
+    avx512_enabled: bool = False,
 ) -> list[str]:
-    cmd: list[str] = [ffmpeg_bin, "-hide_banner", *pre_input_args, "-i", media.path]
+    # -cpuflags 属于 FFmpeg 全局选项，必须位于 -i 之前
+    global_args = ["-cpuflags", "+avx512"] if avx512_enabled else []
+    cmd: list[str] = [ffmpeg_bin, "-hide_banner", *global_args, *pre_input_args, "-i", media.path]
 
     if vf_expr:
         cmd.extend(["-vf", vf_expr])
@@ -349,6 +363,7 @@ def _assemble_command(
             quality=options.quality,
             hw_zero_copy=hw_zero_copy,
             av1_bframe_args=av1_bframe_args,
+            avx512_enabled=avx512_enabled,
         )
     )
     cmd.extend(audio_args)
@@ -371,6 +386,7 @@ def build_encode_plan(
     ffmpeg_path: str | None = None,
     hw_scale_caps: dict[str, Any] | None = None,
     av1_bframe_caps: dict[str, Any] | None = None,
+    cpu_avx512: bool = False,
 ) -> EncodePlan:
     """根据视频元数据与用户配置，反推码率、计算分辨率并生成完整 FFmpeg 命令及回退命令。"""
     ffmpeg_bin = ffmpeg_path or resolve_binary("ffmpeg")
@@ -447,6 +463,13 @@ def build_encode_plan(
 
     av1_bframe_args = _resolve_av1_bframe_args(options.encoder, av1_bframe_caps)
 
+    avx512_enabled = bool(options.enable_avx512 and vendor == "cpu" and cpu_avx512)
+    if options.enable_avx512 and not avx512_enabled:
+        if vendor != "cpu":
+            warnings.append("AVX-512 开关仅对 CPU 软件编码生效，当前为硬件编码，已忽略。")
+        else:
+            warnings.append("当前 CPU 不支持 AVX-512（或 FFmpeg 实测未通过），已忽略 AVX-512 开关。")
+
     cmd: list[str] = []
     if not errors:
         cmd = _assemble_command(
@@ -461,6 +484,7 @@ def build_encode_plan(
             vf_expr=scale_filter if scale_mode in ("hardware", "software") else "",
             hw_zero_copy=hw_zero_copy,
             av1_bframe_args=av1_bframe_args,
+            avx512_enabled=avx512_enabled,
         )
         # 若主命令走全硬件零拷贝（缩放或直通），预生成软件解码/缩放回退命令供 runner 无缝兜底
         if scale_mode == "hardware" and target_res is not None:
@@ -476,6 +500,7 @@ def build_encode_plan(
                 vf_expr=f"scale={target_res[0]}:{target_res[1]}:flags=lanczos",
                 hw_zero_copy=False,
                 av1_bframe_args=av1_bframe_args,
+                avx512_enabled=avx512_enabled,
             )
         elif scale_mode == "hw_decode":
             fallback_cmd = _assemble_command(
@@ -490,6 +515,7 @@ def build_encode_plan(
                 vf_expr="",
                 hw_zero_copy=False,
                 av1_bframe_args=av1_bframe_args,
+                avx512_enabled=avx512_enabled,
             )
 
     preview = subprocess.list2cmdline(cmd) if cmd else ""
@@ -510,6 +536,7 @@ def build_encode_plan(
         scale_mode=scale_mode,
         scale_filter=scale_filter,
         av1_bframes_enabled=bool(av1_bframe_args),
+        avx512_enabled=avx512_enabled,
         fallback_command=fallback_cmd,
         warnings=warnings,
         errors=errors,

@@ -247,6 +247,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
                     <span class="cmp-val" id="cmp-out-codec">--</span>
                     <span class="mini-pill hidden" id="cmp-out-pipeline"></span>
                     <span class="mini-pill hidden" id="cmp-out-bframe"></span>
+                    <span class="mini-pill hidden" id="cmp-out-avx512"></span>
                   </div>
                   <div class="cmp-sub" id="cmp-out-encoder">--</div>
                 </div>
@@ -325,6 +326,15 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
               </span>
             </label>
 
+            <!-- 仅在选择 CPU 软件编码时显示 -->
+            <label class="hw-scale-toggle hidden" id="avx512-toggle-wrap">
+              <input type="checkbox" id="avx512-checkbox" />
+              <span class="hw-scale-text">
+                <span class="hw-scale-title">显式启用 AVX-512 指令集</span>
+                <span class="hw-scale-desc" id="avx512-desc">检测 CPU 支持中...</span>
+              </span>
+            </label>
+
             <div class="field-group">
               <label class="field-label" for="output-dir-input">输出目录</label>
               <div class="dir-row">
@@ -354,6 +364,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <span class="cmd-title">FFmpeg 命令行预览</span>
           <span class="scale-badge hidden" id="cmd-scale-badge"></span>
           <span class="scale-badge hidden" id="cmd-bframe-badge"></span>
+          <span class="scale-badge hidden" id="cmd-avx512-badge"></span>
           <span class="cmd-badge hidden" id="manual-cmd-badge">手动微调已开启</span>
         </div>
         <div class="cmd-bar-right" onclick="event.stopPropagation()">

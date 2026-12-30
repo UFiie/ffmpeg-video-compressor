@@ -43,6 +43,7 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "output_ext": ".mp4",
     "encoder": "",
     "enable_hw_scale": True,
+    "enable_avx512": False,
     "concurrency_mode": "auto",
 }
 
@@ -63,6 +64,7 @@ TASK_OPTION_KEYS: tuple[str, ...] = (
     "output_dir",
     "output_ext",
     "enable_hw_scale",
+    "enable_avx512",
 )
 
 
@@ -155,6 +157,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
         raw_ext = f".{raw_ext}"
     output_ext = raw_ext if raw_ext in (".mp4", ".mkv") else ".mp4"
     enable_hw_scale = bool(data.get("enable_hw_scale", True))
+    enable_avx512 = bool(data.get("enable_avx512", False))
 
     return EncodeOptions(
         encoder=encoder,
@@ -167,6 +170,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
         output_dir=output_dir,
         output_ext=output_ext,
         enable_hw_scale=enable_hw_scale,
+        enable_avx512=enable_avx512,
     )
 
 
@@ -432,13 +436,16 @@ class AppBridge:
 
         hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
         av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
+        cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
         plan = build_encode_plan(
             media,
             options,
             hw_scale_caps=hw_scale_caps,
             av1_bframe_caps=av1_bframe_caps,
+            cpu_avx512=cpu_avx512,
         )
         res = plan.to_dict()
+        res["cpu_avx512"] = cpu_avx512
 
         src_container = Path(media.filename).suffix.lstrip(".").upper() or "MP4"
         out_container = options.output_ext.lstrip(".").upper() or "MP4"
@@ -506,6 +513,7 @@ class AppBridge:
             "scale_mode": plan.scale_mode,
             "scale_filter": plan.scale_filter,
             "av1_bframes_enabled": plan.av1_bframes_enabled,
+            "avx512_enabled": plan.avx512_enabled,
         }
         return res
 
@@ -643,6 +651,7 @@ class AppBridge:
 
         hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
         av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
+        cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
 
         for task in pending_tasks:
             short_side = min(task.media.display_width, task.media.display_height)
@@ -654,6 +663,7 @@ class AppBridge:
                 opts,
                 hw_scale_caps=hw_scale_caps,
                 av1_bframe_caps=av1_bframe_caps,
+                cpu_avx512=cpu_avx512,
             )
             # 走全硬件零拷贝管线（hardware / hw_decode）时保持 1 路，避免抢占已吃满的单个硬编引擎
             is_cpu_or_sw_path = (plan.vendor == "cpu") or (plan.scale_mode in ("software", "none"))
@@ -739,11 +749,13 @@ class AppBridge:
                 )
                 hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
                 av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
+                cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
                 plan = build_encode_plan(
                     task.media,
                     task_options,
                     hw_scale_caps=hw_scale_caps,
                     av1_bframe_caps=av1_bframe_caps,
+                    cpu_avx512=cpu_avx512,
                 )
                 use_custom = (
                     custom_command is not None

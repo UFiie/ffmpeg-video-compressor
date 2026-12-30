@@ -988,6 +988,12 @@ body {
   color: #a5b4fc;
 }
 
+.mini-pill-avx512,
+.scale-badge-avx512 {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
 .concurrency-wrap {
   display: inline-flex;
   align-items: center;

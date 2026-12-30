@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 import socket
 import subprocess
 import tempfile
@@ -408,6 +410,96 @@ def _select_recommended_encoder(available_encoders: list[str]) -> str:
     return "libx265"
 
 
+# Windows Kernel32 IsProcessorFeaturePresent 的 PF_AVX512F_INSTRUCTIONS_AVAILABLE 常量
+PF_AVX512F_INSTRUCTIONS_AVAILABLE = 41
+
+
+def _cpu_reports_avx512() -> tuple[bool, str]:
+    """通过系统 API / CPU 标志位判断 CPU 与操作系统是否已启用 AVX-512。"""
+    if os.name == "nt":
+        try:
+            is_present = ctypes.windll.kernel32.IsProcessorFeaturePresent
+            is_present.argtypes = [ctypes.c_uint32]
+            is_present.restype = ctypes.c_bool
+            return bool(is_present(PF_AVX512F_INSTRUCTIONS_AVAILABLE)), "windows_api"
+        except (AttributeError, OSError):
+            return False, "windows_api_unavailable"
+
+    if os.name == "posix":
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.is_file():
+            try:
+                for line in cpuinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.startswith("flags"):
+                        flags = set(line.split(":", 1)[1].split())
+                        return {"avx512f", "avx512bw", "avx512vl", "avx512dq"}.issubset(flags), "proc_cpuinfo"
+            except OSError:
+                pass
+        return False, "proc_cpuinfo_unavailable"
+
+    return False, "unknown_platform"
+
+
+def detect_cpu_avx512(ffmpeg_path: str, timeout_sec: float = 8.0) -> dict[str, Any]:
+    """检测 CPU 是否支持 AVX-512，并用 FFmpeg + libx264 极短样本实测显式指定是否可执行。"""
+    cpu_ok, method = _cpu_reports_avx512()
+    result: dict[str, Any] = {
+        "supported": False,
+        "cpu_supported": cpu_ok,
+        "ffmpeg_probe_ok": False,
+        "method": method,
+        "reason": "",
+    }
+    if not cpu_ok:
+        result["reason"] = "当前 CPU 或操作系统不支持 AVX-512"
+        return result
+
+    cmd = [
+        ffmpeg_path,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-cpuflags",
+        "+avx512",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=320x180:d=0.1",
+        "-c:v",
+        "libx264",
+        "-x264-params",
+        "asm=avx512",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            **get_subprocess_kwargs(),
+        )
+        ok = proc.returncode == 0
+        result["ffmpeg_probe_ok"] = ok
+        result["supported"] = ok
+        if not ok:
+            result["reason"] = (
+                proc.stderr.strip().splitlines()[-1]
+                if proc.stderr.strip()
+                else f"FFmpeg AVX-512 实测失败 (exit {proc.returncode})"
+            )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        result["reason"] = f"FFmpeg AVX-512 实测异常: {exc}"
+
+    return result
+
+
 def _load_config(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
@@ -437,20 +529,23 @@ def detect_hardware(
     config_path: Path | None = None,
     timeout_sec: float = 8.0,
 ) -> dict[str, Any]:
-    """检测本机可用编码器与硬件缩放能力，按 socket.gethostname() 缓存到 config.json。"""
+    """检测本机可用编码器、硬件缩放能力与 CPU AVX-512 支持，按 socket.gethostname() 缓存到 config.json。"""
     hostname = socket.gethostname()
     cfg_path = get_config_path(config_path)
     config = _load_config(cfg_path)
     hosts = config.get("hosts", {})
+    ffmpeg_path = resolve_binary("ffmpeg")
+    avx512_info = detect_cpu_avx512(ffmpeg_path, timeout_sec)
 
     if not force and isinstance(hosts, dict) and _is_cache_valid(hosts.get(hostname)):
         cached = dict(hosts[hostname])
         cached["hostname"] = hostname
+        cached["cpu_avx512"] = avx512_info["supported"]
+        cached["cpu_avx512_info"] = avx512_info
         cached["from_cache"] = True
         cached["config_path"] = str(cfg_path)
         return cached
 
-    ffmpeg_path = resolve_binary("ffmpeg")
     t_start = time.perf_counter()
 
     results_by_name: dict[str, dict[str, Any]] = {}
@@ -484,6 +579,8 @@ def detect_hardware(
         "recommended_encoder": recommended,
         "hw_scale": hw_scale,
         "av1_bframes": av1_bframes,
+        "cpu_avx512": avx512_info["supported"],
+        "cpu_avx512_info": avx512_info,
         "probe_duration_sec": total_elapsed_sec,
         "detected_at": datetime.now(timezone.utc).isoformat(),
         "details": ordered_results,
@@ -495,6 +592,8 @@ def detect_hardware(
     _save_config(cfg_path, config)
 
     result = dict(host_record)
+    result["cpu_avx512"] = avx512_info["supported"]
+    result["cpu_avx512_info"] = avx512_info
     result["from_cache"] = False
     result["config_path"] = str(cfg_path)
     return result

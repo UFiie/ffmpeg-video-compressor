@@ -15,6 +15,7 @@
     "output_dir",
     "output_ext",
     "enable_hw_scale",
+    "enable_avx512",
   ];
 
   const state = {
@@ -36,6 +37,7 @@
       output_dir: "",
       output_ext: ".mp4",
       enable_hw_scale: true,
+      enable_avx512: false,
       concurrency_mode: "auto",
     },
     manualCmdEnabled: false,
@@ -183,6 +185,9 @@
     }
     if (opts.output_ext === ".mkv") {
       parts.push("MKV");
+    }
+    if (opts.enable_avx512) {
+      parts.push("AVX-512");
     }
     if (opts.output_dir) {
       parts.push("自定义目录");
@@ -360,7 +365,32 @@
     return "cpu";
   }
 
+  function updateAvx512Control() {
+    const wrap = $("avx512-toggle-wrap");
+    const cb = $("avx512-checkbox");
+    const desc = $("avx512-desc");
+    if (!wrap || !cb || !desc) return;
+
+    const activeOpts = getActiveOptions();
+    const isCpuEncoder = getEncoderVendor(activeOpts.encoder) === "cpu";
+    // 仅在选择 CPU 软件编码时显示该开关
+    if (!isCpuEncoder) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+
+    const supported = Boolean(state.hardware && state.hardware.cpu_avx512);
+    cb.disabled = !supported;
+    cb.checked = supported && activeOpts.enable_avx512 !== false;
+    wrap.classList.toggle("disabled", !supported);
+    desc.textContent = supported
+      ? "CPU 支持 AVX-512，命令将显式加入 -cpuflags +avx512 与编码器 asm=avx512"
+      : "当前 CPU 不支持 AVX-512（或 FFmpeg 实测未通过），无法启用";
+  }
+
   function updateHwScaleControl() {
+    updateAvx512Control();
     const cb = $("hw-scale-checkbox");
     const wrap = $("hw-scale-toggle-wrap");
     const desc = $("hw-scale-desc");
@@ -696,6 +726,17 @@
       }
     }
 
+    const avxPill = $("cmp-out-avx512");
+    if (avxPill) {
+      if (plan.avx512_enabled) {
+        avxPill.textContent = "AVX-512";
+        avxPill.className = "mini-pill mini-pill-avx512";
+      } else {
+        avxPill.className = "mini-pill hidden";
+        avxPill.textContent = "";
+      }
+    }
+
     // 3. 分辨率
     const srcW = src.width || 0;
     const srcH = src.height || 0;
@@ -813,6 +854,21 @@
       } else {
         bfBadge.className = "scale-badge hidden";
         bfBadge.textContent = "";
+      }
+    }
+
+    const avxBadge = $("cmd-avx512-badge");
+    if (avxBadge) {
+      const isCpuTarget = plan.vendor === "cpu";
+      if (plan.avx512_enabled) {
+        avxBadge.textContent = "AVX-512 已启用";
+        avxBadge.className = "scale-badge scale-badge-avx512";
+      } else if (isCpuTarget && plan.cpu_avx512) {
+        avxBadge.textContent = "AVX-512 未启用";
+        avxBadge.className = "scale-badge scale-badge-sw";
+      } else {
+        avxBadge.className = "scale-badge hidden";
+        avxBadge.textContent = "";
       }
     }
   }
@@ -1103,6 +1159,10 @@
 
     $("hw-scale-checkbox").addEventListener("change", (e) => {
       updateActiveOption({ enable_hw_scale: Boolean(e.target.checked) });
+    });
+
+    $("avx512-checkbox").addEventListener("change", (e) => {
+      updateActiveOption({ enable_avx512: Boolean(e.target.checked) }, { rerenderQueue: true });
     });
 
     $("btn-pick-dir").addEventListener("click", async () => {
