@@ -26,7 +26,7 @@ RELEASE_ZIP_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.
 RELEASE_SHA256_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256"
 DOWNLOAD_PAGE_URL = "https://www.gyan.dev/ffmpeg/builds/"
 
-USER_AGENT = "VideoCompressor/1.8 (Windows; FFmpeg Updater)"
+USER_AGENT = "VideoCompressor/1.9 (Windows; FFmpeg Updater)"
 CHUNK_SIZE = 64 * 1024
 
 UpdateProgressCallback = Callable[[dict[str, Any]], None]

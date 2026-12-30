@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "VideoCompressor"
-APP_VERSION = "v1.8"
+APP_VERSION = "v1.9"
 DIST_APP_DIR = ROOT / "dist" / APP_NAME
 
 EXE_CONFIG_XML = """<?xml version="1.0" encoding="utf-8"?>
@@ -72,6 +72,7 @@ def main() -> int:
     parser.add_argument("--zip", action="store_true", help="打包完成后同时生成便携版 .zip 压缩包")
     args = parser.parse_args()
 
+    icon_path = ROOT / "src" / "ui" / "app_icon.ico"
     cmd = [
         sys.executable,
         "-m",
@@ -82,6 +83,7 @@ def main() -> int:
         "--noconfirm",
         "--name",
         APP_NAME,
+        *(["--icon", str(icon_path)] if icon_path.is_file() else []),
         "--add-data",
         f"{ROOT / 'src' / 'ui'};src/ui",
         "--collect-all",

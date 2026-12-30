@@ -64,6 +64,12 @@ def _resolve_ui_index() -> Path:
     return Path(__file__).resolve().parent / "ui" / "index.html"
 
 
+def _resolve_app_icon() -> str | None:
+    """定位应用窗口图标（兼容源码运行与 PyInstaller --onedir）。"""
+    candidate = _resolve_ui_index().parent / "app_icon.ico"
+    return str(candidate) if candidate.is_file() else None
+
+
 def _bind_native_drag_and_drop(window: webview.Window, bridge: AppBridge) -> None:
     """绑定 PyWebView 原生 DOM 拖放事件，读取 pywebviewFullPath 避免浏览器内存复制。"""
 
@@ -111,7 +117,7 @@ def main() -> None:
 
     bridge = AppBridge()
     window = webview.create_window(
-        title="Video Compressor v1.8 — 硬件加速视频精准压制",
+        title="Video Compressor v1.9 — 硬件加速视频精准压制",
         url=str(ui_index),
         js_api=bridge,
         width=1180,
@@ -133,7 +139,7 @@ def main() -> None:
     window.events.loaded += on_loaded
     window.events.closing += on_closing
 
-    webview.start(debug=False)
+    webview.start(debug=False, icon=_resolve_app_icon())
 
 
 if __name__ == "__main__":

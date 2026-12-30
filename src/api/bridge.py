@@ -257,7 +257,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
 
 
 def _parse_custom_command(raw_cmd: str) -> list[str]:
-    """解析用户手动微调后的 FFmpeg 命令行（兼容 Windows 引号路径）。"""
+    """解析单行 FFmpeg 命令（兼容 Windows 引号路径）。"""
     tokens = shlex.split(raw_cmd.strip(), posix=False)
     cleaned: list[str] = []
     for tok in tokens:
@@ -272,6 +272,22 @@ def _parse_custom_command(raw_cmd: str) -> list[str]:
     if exe_lower in ("ffmpeg", "ffmpeg.exe"):
         cleaned[0] = resolve_binary("ffmpeg")
     return cleaned
+
+
+def _parse_custom_commands(raw_cmd: str) -> tuple[list[str] | None, list[str]]:
+    """解析用户手动微调后的 FFmpeg 命令（支持单行命令或 2-pass 两行命令）。"""
+    lines = [
+        line.strip()
+        for line in raw_cmd.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if not lines:
+        raise ValueError("自定义 FFmpeg 命令为空。")
+    if len(lines) == 1:
+        return None, _parse_custom_command(lines[0])
+    if len(lines) == 2:
+        return _parse_custom_command(lines[0]), _parse_custom_command(lines[1])
+    raise ValueError("自定义命令最多支持 2 行（2-pass 第一遍与第二遍）。")
 
 
 class AppBridge:
@@ -1028,9 +1044,10 @@ class AppBridge:
                 )
 
                 fallback_cmd: list[str] | None = None
+                custom_first_pass: list[str] | None = None
                 if use_custom:
                     try:
-                        cmd = _parse_custom_command(custom_command)
+                        custom_first_pass, cmd = _parse_custom_commands(custom_command)
                         output_path = cmd[-1]
                         custom_used = True
                     except ValueError as exc:
@@ -1126,7 +1143,7 @@ class AppBridge:
                     on_fallback=_on_fallback,
                     task_id=task.id,
                     cpu_affinity=[] if use_custom else plan.affinity_cpus,
-                    first_pass_command=None if use_custom else (plan.first_pass_command or None),
+                    first_pass_command=custom_first_pass if use_custom else (plan.first_pass_command or None),
                 )
 
                 if result.affinity_error:

@@ -21,19 +21,20 @@
     "rate_control",
   ];
 
+  const ENCODING_PRESET_KEYS = ["ultrafast", "fast", "balanced", "slow", "slower"];
   const ENCODING_PRESET_LABELS = {
-    ultrafast: "最快",
-    fast: "偏快",
-    balanced: "均衡",
-    slow: "高压缩率",
-    slower: "极致压缩率",
+    ultrafast: "极速 · 画质较糙",
+    fast: "偏快 · 略降画质",
+    balanced: "均衡 · 推荐",
+    slow: "精细 · 耗时较长",
+    slower: "极致 · 耗时最长",
   };
   const ENCODING_PRESET_HINTS = {
-    ultrafast: "速度最快，但同体积下画质损失最大；硬件编码差异较小",
-    fast: "压制更快，同体积下画质略低于均衡",
-    balanced: "目标体积固定，预设越高同体积画质越好、耗时越长",
-    slow: "同体积下画质更好，CPU 软编耗时明显增加",
-    slower: "极限压缩效率，CPU 软编耗时最长，建议小片源使用",
+    ultrafast: "压制最快，但同体积下画质最粗糙，暗部和运动画面易出现色块（硬件编码差异较小）",
+    fast: "速度较快，同体积下画质略低于均衡，适合赶时间出片",
+    balanced: "体积已固定，速度与画质最均衡（日常推荐）",
+    slow: "同体积下细节更扎实，耗时明显增加，适合大幅压缩",
+    slower: "极致打磨画质，CPU 软编耗时最长且提升有限，建议小片源使用",
   };
 
   const RATE_CONTROL_LABELS = {
@@ -188,6 +189,24 @@
     if (!badge) return;
     badge.textContent = qualityDesc(q);
     badge.classList.toggle("is-warn", q <= 17);
+  }
+
+  function renderEncodingPreset(key) {
+    const safeKey = ENCODING_PRESET_LABELS[key] ? key : "balanced";
+    const label = ENCODING_PRESET_LABELS[safeKey];
+    const badge = $("encoding-preset-badge");
+    if (badge) {
+      badge.textContent = label;
+      badge.classList.toggle("is-warn", safeKey === "ultrafast" || safeKey === "slower");
+    }
+    const hint = $("encoding-preset-hint");
+    if (hint) {
+      hint.textContent = ENCODING_PRESET_HINTS[safeKey];
+    }
+    const range = $("encoding-preset-range");
+    if (range) {
+      range.setAttribute("aria-valuetext", label);
+    }
   }
 
   function getApi() {
@@ -960,9 +979,9 @@
     renderQualityBadge(Number(o.quality));
 
     const presetKey = ENCODING_PRESET_LABELS[o.encoding_preset] ? o.encoding_preset : "balanced";
-    $("encoding-preset-select").value = presetKey;
-    $("encoding-preset-badge").textContent = ENCODING_PRESET_LABELS[presetKey];
-    $("encoding-preset-hint").textContent = ENCODING_PRESET_HINTS[presetKey];
+    const presetIdx = Math.max(0, ENCODING_PRESET_KEYS.indexOf(presetKey));
+    $("encoding-preset-range").value = String(presetIdx);
+    renderEncodingPreset(presetKey);
 
     const rateKey = RATE_CONTROL_LABELS[o.rate_control] ? o.rate_control : "abr_1pass";
     $("rate-control-select").value = rateKey;
@@ -1551,11 +1570,11 @@
       updateActiveOption({ quality: q });
     });
 
-    // 编码预设 / 压缩效率（目标体积模式）
-    $("encoding-preset-select").addEventListener("change", (e) => {
-      const key = ENCODING_PRESET_LABELS[e.target.value] ? e.target.value : "balanced";
-      $("encoding-preset-badge").textContent = ENCODING_PRESET_LABELS[key];
-      $("encoding-preset-hint").textContent = ENCODING_PRESET_HINTS[key];
+    // 压制速度 / 画质精细度滑块（目标体积模式）
+    $("encoding-preset-range").addEventListener("input", (e) => {
+      const idx = Number(e.target.value);
+      const key = ENCODING_PRESET_KEYS[idx] || "balanced";
+      renderEncodingPreset(key);
       updateActiveOption({ encoding_preset: key }, { rerenderQueue: true });
     });
 

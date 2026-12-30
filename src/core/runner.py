@@ -356,6 +356,12 @@ class FFmpegRunner:
             stderr_thread.join(timeout=2.0)
         finally:
             affinity_stop.set()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
             with self._lock:
                 cancelled = task_id in self._cancelled_ids
                 self._processes.pop(task_id, None)
@@ -438,9 +444,7 @@ class FFmpegRunner:
                             percent=round(info.percent * 0.15, 1),
                             out_time_sec=info.out_time_sec,
                             speed=info.speed,
-                            eta_sec=round(info.eta_sec * 0.85, 1)
-                            if info.eta_sec is not None
-                            else None,
+                            eta_sec=None,
                             total_size_bytes=0,
                             total_size_mb=0.0,
                             status=info.status
@@ -473,7 +477,7 @@ class FFmpegRunner:
                             percent=round(15.0 + info.percent * 0.85, 1),
                             out_time_sec=info.out_time_sec,
                             speed=info.speed,
-                            eta_sec=round(info.eta_sec * 0.85, 1)
+                            eta_sec=round(info.eta_sec, 1)
                             if info.eta_sec is not None
                             else None,
                             total_size_bytes=info.total_size_bytes,
