@@ -1687,6 +1687,30 @@ body {
   color: var(--text-secondary);
 }
 
+/* ==================== 底部低调开源链接 ==================== */
+.app-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 3px 18px 5px;
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.app-footer-link {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.72;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+.app-footer-link:hover {
+  color: var(--text-secondary);
+  opacity: 1;
+  text-decoration: underline;
+}
+
 /* ==================== 拖放遮罩 & Toast ==================== */
 .drop-overlay {
   position: fixed;

@@ -1755,6 +1755,16 @@
       await getApi().open_external_url(url);
     });
 
+    $("github-link").addEventListener("click", async (event) => {
+      event.preventDefault();
+      const url = "https://github.com/UFiie/ffmpeg-video-compressor";
+      try {
+        await getApi().open_external_url(url);
+      } catch (_) {
+        window.open(url, "_blank", "noopener");
+      }
+    });
+
     $("btn-ff-check").addEventListener("click", async () => {
       const btn = $("btn-ff-check");
       btn.disabled = true;
