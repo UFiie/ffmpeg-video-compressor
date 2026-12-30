@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import resolve_binary
+from .affinity import normalize_cpu_affinity
 from .probe import MediaInfo
 
 SMART_COPY_AUDIO_CODECS = {"aac", "opus"}
@@ -41,6 +42,7 @@ class EncodeOptions:
     output_ext: str = ".mp4"  # ".mp4" | ".mkv"
     enable_hw_scale: bool = True
     enable_avx512: bool = False
+    cpu_affinity: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -61,6 +63,7 @@ class EncodePlan:
     scale_filter: str = ""
     av1_bframes_enabled: bool = False
     avx512_enabled: bool = False
+    affinity_cpus: list[int] = field(default_factory=list)
     fallback_command: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -387,6 +390,7 @@ def build_encode_plan(
     hw_scale_caps: dict[str, Any] | None = None,
     av1_bframe_caps: dict[str, Any] | None = None,
     cpu_avx512: bool = False,
+    logical_cpus: list[int] | None = None,
 ) -> EncodePlan:
     """根据视频元数据与用户配置，反推码率、计算分辨率并生成完整 FFmpeg 命令及回退命令。"""
     ffmpeg_bin = ffmpeg_path or resolve_binary("ffmpeg")
@@ -470,6 +474,12 @@ def build_encode_plan(
         else:
             warnings.append("当前 CPU 不支持 AVX-512（或 FFmpeg 实测未通过），已忽略 AVX-512 开关。")
 
+    # CPU 亲和性为进程级设置，不写入 FFmpeg 命令；仅在手动选择 CPU 软编时生效
+    affinity_cpus = normalize_cpu_affinity(options.cpu_affinity, logical_cpus)
+    if affinity_cpus and vendor != "cpu":
+        warnings.append("CPU 亲和性仅对 CPU 软件编码生效，当前为硬件编码，已忽略。")
+        affinity_cpus = []
+
     cmd: list[str] = []
     if not errors:
         cmd = _assemble_command(
@@ -537,6 +547,7 @@ def build_encode_plan(
         scale_filter=scale_filter,
         av1_bframes_enabled=bool(av1_bframe_args),
         avx512_enabled=avx512_enabled,
+        affinity_cpus=affinity_cpus,
         fallback_command=fallback_cmd,
         warnings=warnings,
         errors=errors,

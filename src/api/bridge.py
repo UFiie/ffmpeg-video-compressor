@@ -19,6 +19,7 @@ from typing import Any
 import webview
 
 from src.core import get_subprocess_kwargs, resolve_binary
+from src.core.affinity import affinity_supported, get_logical_cpus, normalize_cpu_affinity
 from src.core.hardware import detect_hardware, get_config_path
 from src.core.planner import EncodeOptions, build_encode_plan
 from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
@@ -44,6 +45,7 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "encoder": "",
     "enable_hw_scale": True,
     "enable_avx512": False,
+    "cpu_affinity": [],
     "concurrency_mode": "auto",
 }
 
@@ -65,6 +67,7 @@ TASK_OPTION_KEYS: tuple[str, ...] = (
     "output_ext",
     "enable_hw_scale",
     "enable_avx512",
+    "cpu_affinity",
 )
 
 
@@ -158,6 +161,8 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
     output_ext = raw_ext if raw_ext in (".mp4", ".mkv") else ".mp4"
     enable_hw_scale = bool(data.get("enable_hw_scale", True))
     enable_avx512 = bool(data.get("enable_avx512", False))
+    available_cpus, _ = get_logical_cpus()
+    cpu_affinity = normalize_cpu_affinity(data.get("cpu_affinity"), available_cpus)
 
     return EncodeOptions(
         encoder=encoder,
@@ -171,6 +176,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
         output_ext=output_ext,
         enable_hw_scale=enable_hw_scale,
         enable_avx512=enable_avx512,
+        cpu_affinity=cpu_affinity,
     )
 
 
@@ -238,6 +244,8 @@ class AppBridge:
                     prefs.update(saved)
             except (OSError, json.JSONDecodeError):
                 pass
+        available_cpus, _ = get_logical_cpus()
+        prefs["cpu_affinity"] = normalize_cpu_affinity(prefs.get("cpu_affinity"), available_cpus)
         return prefs
 
     def save_preferences(self, prefs: dict[str, Any]) -> dict[str, Any]:
@@ -252,11 +260,13 @@ class AppBridge:
         merged = self._load_preferences()
         for key in DEFAULT_PREFERENCES:
             if key in prefs:
-                merged[key] = (
-                    _normalize_concurrency_mode(prefs[key])
-                    if key == "concurrency_mode"
-                    else prefs[key]
-                )
+                if key == "concurrency_mode":
+                    merged[key] = _normalize_concurrency_mode(prefs[key])
+                elif key == "cpu_affinity":
+                    available_cpus, _ = get_logical_cpus()
+                    merged[key] = normalize_cpu_affinity(prefs[key], available_cpus)
+                else:
+                    merged[key] = prefs[key]
         data["preferences"] = merged
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -437,15 +447,20 @@ class AppBridge:
         hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
         av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
         cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
+        logical_cpus, affinity_note = get_logical_cpus()
         plan = build_encode_plan(
             media,
             options,
             hw_scale_caps=hw_scale_caps,
             av1_bframe_caps=av1_bframe_caps,
             cpu_avx512=cpu_avx512,
+            logical_cpus=logical_cpus,
         )
         res = plan.to_dict()
         res["cpu_avx512"] = cpu_avx512
+        res["logical_cpus"] = logical_cpus
+        res["affinity_supported"] = affinity_supported()
+        res["affinity_note"] = affinity_note
 
         src_container = Path(media.filename).suffix.lstrip(".").upper() or "MP4"
         out_container = options.output_ext.lstrip(".").upper() or "MP4"
@@ -514,6 +529,7 @@ class AppBridge:
             "scale_filter": plan.scale_filter,
             "av1_bframes_enabled": plan.av1_bframes_enabled,
             "avx512_enabled": plan.avx512_enabled,
+            "affinity_cpus": plan.affinity_cpus,
         }
         return res
 
@@ -652,6 +668,7 @@ class AppBridge:
         hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
         av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
         cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
+        logical_cpus, _ = get_logical_cpus()
 
         for task in pending_tasks:
             short_side = min(task.media.display_width, task.media.display_height)
@@ -664,6 +681,7 @@ class AppBridge:
                 hw_scale_caps=hw_scale_caps,
                 av1_bframe_caps=av1_bframe_caps,
                 cpu_avx512=cpu_avx512,
+                logical_cpus=logical_cpus,
             )
             # 走全硬件零拷贝管线（hardware / hw_decode）时保持 1 路，避免抢占已吃满的单个硬编引擎
             is_cpu_or_sw_path = (plan.vendor == "cpu") or (plan.scale_mode in ("software", "none"))
@@ -750,12 +768,14 @@ class AppBridge:
                 hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
                 av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
                 cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
+                logical_cpus, _ = get_logical_cpus()
                 plan = build_encode_plan(
                     task.media,
                     task_options,
                     hw_scale_caps=hw_scale_caps,
                     av1_bframe_caps=av1_bframe_caps,
                     cpu_avx512=cpu_avx512,
+                    logical_cpus=logical_cpus,
                 )
                 use_custom = (
                     custom_command is not None
@@ -861,7 +881,14 @@ class AppBridge:
                     fallback_command=fallback_cmd,
                     on_fallback=_on_fallback,
                     task_id=task.id,
+                    cpu_affinity=[] if use_custom else plan.affinity_cpus,
                 )
+
+                if result.affinity_error:
+                    self._emit(
+                        "task_notice",
+                        {"task_id": task.id, "message": f"CPU 亲和性设置失败：{result.affinity_error}"},
+                    )
 
                 degrade_notice = ""
                 with self._lock:

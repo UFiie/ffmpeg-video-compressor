@@ -16,6 +16,7 @@
     "output_ext",
     "enable_hw_scale",
     "enable_avx512",
+    "cpu_affinity",
   ];
 
   const state = {
@@ -38,6 +39,7 @@
       output_ext: ".mp4",
       enable_hw_scale: true,
       enable_avx512: false,
+      cpu_affinity: [],
       concurrency_mode: "auto",
     },
     manualCmdEnabled: false,
@@ -57,6 +59,12 @@
     el.textContent = message;
     container.appendChild(el);
     setTimeout(() => el.remove(), 3200);
+  }
+
+  function formatCpuList(cpus) {
+    const list = Array.from(cpus || []).map(Number).sort((a, b) => a - b);
+    if (list.length <= 8) return list.join(",");
+    return `${list.slice(0, 6).join(",")}…共${list.length}核`;
   }
 
   function formatDuration(sec) {
@@ -188,6 +196,9 @@
     }
     if (opts.enable_avx512) {
       parts.push("AVX-512");
+    }
+    if (Array.isArray(opts.cpu_affinity) && opts.cpu_affinity.length > 0) {
+      parts.push(`亲和性 CPU ${formatCpuList(opts.cpu_affinity)}`);
     }
     if (opts.output_dir) {
       parts.push("自定义目录");
@@ -389,8 +400,66 @@
       : "当前 CPU 不支持 AVX-512（或 FFmpeg 实测未通过），无法启用";
   }
 
+  function updateAffinityControl() {
+    const wrap = $("affinity-wrap");
+    const grid = $("affinity-grid");
+    const desc = $("affinity-desc");
+    const summary = $("affinity-summary");
+    if (!wrap || !grid || !desc || !summary) return;
+
+    const activeOpts = getActiveOptions();
+    // 仅在选择 CPU 软件编码时显示亲和性配置
+    if (getEncoderVendor(activeOpts.encoder) !== "cpu") {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+
+    const hw = state.hardware || {};
+    const cpus = Array.isArray(hw.logical_cpus) ? hw.logical_cpus : [];
+    const supported = hw.affinity_supported !== false && cpus.length > 0;
+    const selected = new Set(
+      Array.isArray(activeOpts.cpu_affinity) ? activeOpts.cpu_affinity : []
+    );
+
+    grid.innerHTML = "";
+    cpus.forEach((cpu) => {
+      const isChecked = selected.has(cpu);
+      const chip = document.createElement("label");
+      chip.className = `affinity-cpu-chip${isChecked ? " active" : ""}`;
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = String(cpu);
+      cb.checked = isChecked;
+      cb.disabled = !supported;
+      chip.appendChild(cb);
+      chip.appendChild(document.createTextNode(`CPU ${cpu}`));
+      grid.appendChild(chip);
+    });
+
+    const validSelected = cpus.filter((c) => selected.has(c));
+    if (validSelected.length === 0) {
+      summary.textContent = "未限制 · 自动调度";
+    } else if (validSelected.length === cpus.length) {
+      summary.textContent = `已全选 ${cpus.length} 核 · 等同自动调度`;
+    } else {
+      summary.textContent = `已绑定 ${validSelected.length}/${cpus.length}：${formatCpuList(validSelected)}`;
+    }
+    desc.textContent = supported
+      ? hw.affinity_note
+        ? `${hw.affinity_note}；勾选后仅允许 FFmpeg 在所选逻辑 CPU 上运行`
+        : "勾选后仅允许 FFmpeg 在所选逻辑 CPU 上运行；未勾选为自动调度"
+      : hw.affinity_note || "当前平台不支持设置 CPU 亲和性";
+    wrap.classList.toggle("disabled", !supported);
+    const allBtn = $("btn-affinity-all");
+    const clearBtn = $("btn-affinity-clear");
+    if (allBtn) allBtn.disabled = !supported;
+    if (clearBtn) clearBtn.disabled = !supported;
+  }
+
   function updateHwScaleControl() {
     updateAvx512Control();
+    updateAffinityControl();
     const cb = $("hw-scale-checkbox");
     const wrap = $("hw-scale-toggle-wrap");
     const desc = $("hw-scale-desc");
@@ -737,6 +806,18 @@
       }
     }
 
+    const affinityPill = $("cmp-out-affinity");
+    if (affinityPill) {
+      const affinityCpus = proj.affinity_cpus || [];
+      if (affinityCpus.length > 0) {
+        affinityPill.textContent = `亲和性 ${formatCpuList(affinityCpus)}`;
+        affinityPill.className = "mini-pill mini-pill-affinity";
+      } else {
+        affinityPill.className = "mini-pill hidden";
+        affinityPill.textContent = "";
+      }
+    }
+
     // 3. 分辨率
     const srcW = src.width || 0;
     const srcH = src.height || 0;
@@ -869,6 +950,21 @@
       } else {
         avxBadge.className = "scale-badge hidden";
         avxBadge.textContent = "";
+      }
+    }
+
+    const affinityBadge = $("cmd-affinity-badge");
+    if (affinityBadge) {
+      const affinityCpus = proj.affinity_cpus || [];
+      if (affinityCpus.length > 0) {
+        affinityBadge.textContent = `CPU 亲和性：${formatCpuList(affinityCpus)}（进程级）`;
+        affinityBadge.className = "scale-badge scale-badge-affinity";
+      } else if (plan.vendor === "cpu") {
+        affinityBadge.textContent = "CPU 亲和性：自动";
+        affinityBadge.className = "scale-badge scale-badge-sw";
+      } else {
+        affinityBadge.className = "scale-badge hidden";
+        affinityBadge.textContent = "";
       }
     }
   }
@@ -1163,6 +1259,26 @@
 
     $("avx512-checkbox").addEventListener("change", (e) => {
       updateActiveOption({ enable_avx512: Boolean(e.target.checked) }, { rerenderQueue: true });
+    });
+
+    $("affinity-grid").addEventListener("change", (e) => {
+      if (!e.target.matches('input[type="checkbox"]')) return;
+      const checked = Array.from(
+        $("affinity-grid").querySelectorAll('input[type="checkbox"]:checked')
+      ).map((cb) => Number(cb.value));
+      updateActiveOption({ cpu_affinity: checked }, { rerenderQueue: true });
+      updateAffinityControl();
+    });
+
+    $("btn-affinity-all").addEventListener("click", () => {
+      const cpus = (state.hardware && state.hardware.logical_cpus) || [];
+      updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
+      updateAffinityControl();
+    });
+
+    $("btn-affinity-clear").addEventListener("click", () => {
+      updateActiveOption({ cpu_affinity: [] }, { rerenderQueue: true });
+      updateAffinityControl();
     });
 
     $("btn-pick-dir").addEventListener("click", async () => {

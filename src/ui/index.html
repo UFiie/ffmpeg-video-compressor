@@ -248,6 +248,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
                     <span class="mini-pill hidden" id="cmp-out-pipeline"></span>
                     <span class="mini-pill hidden" id="cmp-out-bframe"></span>
                     <span class="mini-pill hidden" id="cmp-out-avx512"></span>
+                    <span class="mini-pill hidden" id="cmp-out-affinity"></span>
                   </div>
                   <div class="cmp-sub" id="cmp-out-encoder">--</div>
                 </div>
@@ -335,6 +336,20 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
               </span>
             </label>
 
+            <!-- 仅在选择 CPU 软件编码时显示 -->
+            <div class="affinity-box hidden" id="affinity-wrap">
+              <div class="affinity-head">
+                <span class="affinity-title">CPU 亲和性（绑定逻辑 CPU）</span>
+                <span class="affinity-note" id="affinity-summary">未限制 · 自动调度</span>
+              </div>
+              <div class="affinity-desc" id="affinity-desc">勾选允许 FFmpeg 使用的逻辑 CPU；未勾选为自动</div>
+              <div class="affinity-grid" id="affinity-grid"></div>
+              <div class="affinity-actions">
+                <button type="button" id="btn-affinity-all" class="btn btn-ghost btn-sm">全选</button>
+                <button type="button" id="btn-affinity-clear" class="btn btn-ghost btn-sm">清空（自动）</button>
+              </div>
+            </div>
+
             <div class="field-group">
               <label class="field-label" for="output-dir-input">输出目录</label>
               <div class="dir-row">
@@ -365,6 +380,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <span class="scale-badge hidden" id="cmd-scale-badge"></span>
           <span class="scale-badge hidden" id="cmd-bframe-badge"></span>
           <span class="scale-badge hidden" id="cmd-avx512-badge"></span>
+          <span class="scale-badge hidden" id="cmd-affinity-badge"></span>
           <span class="cmd-badge hidden" id="manual-cmd-badge">手动微调已开启</span>
         </div>
         <div class="cmd-bar-right" onclick="event.stopPropagation()">
