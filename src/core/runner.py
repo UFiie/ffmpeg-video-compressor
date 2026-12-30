@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 import time
@@ -242,9 +243,24 @@ class FFmpegRunner:
                 affinity_error=affinity_error,
             )
 
+        affinity_stop = threading.Event()
         if cpu_affinity:
             available_cpus, _ = get_logical_cpus()
             _, affinity_error = apply_affinity(proc, cpu_affinity, available_cpus)
+            if not affinity_error and os.name == "nt":
+                # libx265 初始化线程池时会用整个 NUMA 节点的掩码调用
+                # SetThreadGroupAffinity，Windows 会因此自动放大进程亲和性掩码。
+                # 在进程运行期间持续重申进程掩码，确保所有线程被约束在用户选定核心上。
+                def _maintain_affinity() -> None:
+                    start = time.perf_counter()
+                    while not affinity_stop.wait(
+                        0.05 if time.perf_counter() - start < 3.0 else 0.5
+                    ):
+                        if proc.poll() is not None:
+                            break
+                        apply_affinity(proc, cpu_affinity, available_cpus)
+
+                threading.Thread(target=_maintain_affinity, daemon=True).start()
 
         def _drain_stderr() -> None:
             assert proc.stderr is not None
@@ -321,6 +337,7 @@ class FFmpegRunner:
             return_code = proc.wait()
             stderr_thread.join(timeout=2.0)
         finally:
+            affinity_stop.set()
             with self._lock:
                 cancelled = task_id in self._cancelled_ids
                 self._processes.pop(task_id, None)
