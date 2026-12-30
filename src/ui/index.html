@@ -272,6 +272,19 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
               </select>
               <div class="calc-hint" id="encoding-preset-hint">目标体积固定，预设越高同体积画质越好、耗时越长</div>
             </div>
+
+            <div class="field-group hidden" id="rate-control-wrap">
+              <div class="field-label-row">
+                <label class="field-label" for="rate-control-select">码率控制（仅 CPU 软编）</label>
+                <span class="quality-badge" id="rate-control-badge">动态平均</span>
+              </div>
+              <select id="rate-control-select" class="select-input">
+                <option value="abr_1pass" selected>1-pass ABR（动态平均，推荐）</option>
+                <option value="abr_2pass">2-pass ABR（两遍动态平均）</option>
+                <option value="cbr">CBR（恒定码率）</option>
+              </select>
+              <div class="calc-hint" id="rate-control-hint">按平均码率分配，简单画面省下的比特让给复杂画面</div>
+            </div>
           </div>
 
           <!-- 模式 B：画质优先 -->

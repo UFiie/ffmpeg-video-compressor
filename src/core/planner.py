@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import subprocess
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -70,6 +73,23 @@ def resolve_vendor_preset(vendor: str, preset: str) -> str:
     """把统一编码预设映射到具体编码器阵营的参数值。"""
     key = normalize_encoding_preset(preset)
     return _VENDOR_PRESET_MAP.get(vendor, _VENDOR_PRESET_MAP["cpu"])[key]
+
+
+# 码率控制模式：仅在目标体积 + CPU 软件编码时生效
+RATE_CONTROL_MODES: tuple[str, ...] = ("abr_1pass", "abr_2pass", "cbr")
+RATE_CONTROL_LABELS: dict[str, str] = {
+    "abr_1pass": "1-pass ABR（动态平均）",
+    "abr_2pass": "2-pass ABR（两遍动态平均）",
+    "cbr": "CBR（恒定码率）",
+}
+
+
+def normalize_rate_control(raw: Any) -> str:
+    """规范化码率控制模式，未知值回退到 abr_1pass。"""
+    val = str(raw or "abr_1pass").strip().lower()
+    return val if val in RATE_CONTROL_MODES else "abr_1pass"
+
+
 CONTAINER_OVERHEAD_FACTOR = 0.96
 MIN_SAFE_VIDEO_KBPS = 500.0
 
@@ -97,6 +117,7 @@ class EncodeOptions:
     enable_avx512: bool = False
     cpu_affinity: list[int] = field(default_factory=list)
     encoding_preset: str = "balanced"
+    rate_control: str = "abr_1pass"
 
 
 @dataclass
@@ -118,6 +139,8 @@ class EncodePlan:
     av1_bframes_enabled: bool = False
     avx512_enabled: bool = False
     encoding_preset: str = "balanced"
+    rate_control: str = "abr_1pass"
+    first_pass_command: list[str] = field(default_factory=list)
     affinity_cpus: list[int] = field(default_factory=list)
     fallback_command: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -257,17 +280,22 @@ def _build_video_args(
     av1_bframe_args: list[str] | None = None,
     avx512_enabled: bool = False,
     encoding_preset: str = "balanced",
+    rate_control: str = "abr_1pass",
 ) -> list[str]:
     """生成 NVENC / AMF / QSV / CPU 四个阵营的视频编码参数。"""
     extra_bf = list(av1_bframe_args) if av1_bframe_args else []
     preset = resolve_vendor_preset(vendor, encoding_preset)
-    # CPU 软编显式指定 AVX-512 汇编优化（配合全局 -cpuflags +avx512）
-    avx512_args: list[str] = []
-    if avx512_enabled and vendor == "cpu":
-        if encoder == "libx264":
-            avx512_args = ["-x264-params", "asm=avx512"]
-        elif encoder == "libx265":
-            avx512_args = ["-x265-params", "asm=avx512"]
+    # CPU 软编的编码器专属参数：AVX-512 汇编优化 + CBR 的 nal-hrd 约束合并为单个参数
+    cpu_param_args: list[str] = []
+    if vendor == "cpu" and encoder in ("libx264", "libx265"):
+        params: list[str] = []
+        if avx512_enabled:
+            params.append("asm=avx512")
+        if rate_control == "cbr":
+            params.append("nal-hrd=cbr")
+        if params:
+            flag = "-x264-params" if encoder == "libx264" else "-x265-params"
+            cpu_param_args = [flag, ",".join(params)]
 
     if mode == "target_size":
         assert target_video_kbps is not None
@@ -308,13 +336,23 @@ def _build_video_args(
                 "-look_ahead", "1",
             ])
             return args
-        # CPU 兜底 (libx265 / libx264)
+        # CPU 兜底 (libx265 / libx264)：支持 1-pass ABR / CBR；2-pass ABR 由 pass 参数控制
+        if rate_control == "cbr":
+            return [
+                "-c:v", encoder,
+                "-b:v", f"{v}k",
+                "-minrate", f"{v}k",
+                "-maxrate", f"{v}k",
+                "-bufsize", f"{v}k",
+                "-preset", preset,
+                *cpu_param_args,
+            ]
         return [
             "-c:v", encoder,
             "-b:v", f"{v}k",
             "-maxrate", f"{maxrate}k",
             "-preset", preset,
-            *avx512_args,
+            *cpu_param_args,
         ]
 
     # quality 模式（画质优先）
@@ -336,7 +374,7 @@ def _build_video_args(
             args.extend(["-pix_fmt", "nv12"])
         args.extend(["-global_quality", str(q), "-preset", preset])
         return args
-    return ["-c:v", encoder, "-crf", str(q), "-preset", preset, *avx512_args]
+    return ["-c:v", encoder, "-crf", str(q), "-preset", preset, *cpu_param_args]
 
 
 def _build_hw_decode_args(
@@ -406,6 +444,9 @@ def _assemble_command(
     hw_zero_copy: bool,
     av1_bframe_args: list[str] | None = None,
     avx512_enabled: bool = False,
+    rate_control: str = "abr_1pass",
+    pass_number: int = 2,
+    passlog_prefix: str = "",
 ) -> list[str]:
     # -cpuflags 属于 FFmpeg 全局选项，必须位于 -i 之前
     global_args = ["-cpuflags", "+avx512"] if avx512_enabled else []
@@ -428,8 +469,15 @@ def _assemble_command(
             av1_bframe_args=av1_bframe_args,
             avx512_enabled=avx512_enabled,
             encoding_preset=options.encoding_preset,
+            rate_control=rate_control,
         )
     )
+    if pass_number == 1:
+        # 第一遍只分析画面复杂度，输出到系统空设备，不写音频与封装参数
+        cmd.extend(["-pass", "1", "-passlogfile", passlog_prefix, "-an", "-f", "null", os.devnull])
+        return cmd
+    if pass_number == 2 and passlog_prefix:
+        cmd.extend(["-pass", "2", "-passlogfile", passlog_prefix])
     cmd.extend(audio_args)
     if output_path.suffix.lower() == ".mp4":
         cmd.extend(["-movflags", "+faststart"])
@@ -584,7 +632,26 @@ def build_encode_plan(
         warnings.append("CPU 亲和性仅对 CPU 软件编码生效，当前为硬件编码，已忽略。")
         affinity_cpus = []
 
+    # 码率控制模式：仅目标体积 + CPU 软编支持 CBR / 2-pass ABR
+    rate_control = normalize_rate_control(options.rate_control)
+    if rate_control != "abr_1pass":
+        if vendor != "cpu" or options.mode != "target_size":
+            warnings.append(
+                "CBR / 2-pass ABR 仅对「目标体积 + CPU 软件编码」生效，当前配置已回退为 1-pass ABR。"
+            )
+            rate_control = "abr_1pass"
+        elif rate_control == "cbr":
+            warnings.append(
+                "CBR 会在静止画面持续填满码率，同体积画质通常低于动态平均；仅适合严格恒定带宽的场景。"
+            )
+
+    passlog_prefix = ""
+    if rate_control == "abr_2pass":
+        digest = hashlib.sha1(str(output_path).encode("utf-8")).hexdigest()[:12]
+        passlog_prefix = os.path.join(tempfile.gettempdir(), f"vc_2pass_{digest}")
+
     cmd: list[str] = []
+    first_pass_cmd: list[str] = []
     if not errors:
         cmd = _assemble_command(
             ffmpeg_bin=ffmpeg_bin,
@@ -599,7 +666,27 @@ def build_encode_plan(
             hw_zero_copy=hw_zero_copy,
             av1_bframe_args=av1_bframe_args,
             avx512_enabled=avx512_enabled,
+            rate_control=rate_control,
+            passlog_prefix=passlog_prefix,
         )
+        if rate_control == "abr_2pass":
+            first_pass_cmd = _assemble_command(
+                ffmpeg_bin=ffmpeg_bin,
+                media=media,
+                output_path=output_path,
+                options=options,
+                vendor=vendor,
+                target_video_kbps=target_video_kbps,
+                audio_args=[],
+                pre_input_args=pre_input_args,
+                vf_expr=scale_filter if scale_mode in ("hardware", "software") else "",
+                hw_zero_copy=hw_zero_copy,
+                av1_bframe_args=av1_bframe_args,
+                avx512_enabled=avx512_enabled,
+                rate_control=rate_control,
+                pass_number=1,
+                passlog_prefix=passlog_prefix,
+            )
         # 若主命令走全硬件零拷贝（缩放或直通），预生成软件解码/缩放回退命令供 runner 无缝兜底
         if scale_mode == "hardware" and target_res is not None:
             fallback_cmd = _assemble_command(
@@ -652,6 +739,8 @@ def build_encode_plan(
         av1_bframes_enabled=bool(av1_bframe_args),
         avx512_enabled=avx512_enabled,
         encoding_preset=normalize_encoding_preset(options.encoding_preset),
+        rate_control=rate_control,
+        first_pass_command=first_pass_cmd,
         affinity_cpus=affinity_cpus,
         fallback_command=fallback_cmd,
         warnings=warnings,

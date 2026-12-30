@@ -33,6 +33,7 @@ from src.core.planner import (
     EncodeOptions,
     build_encode_plan,
     normalize_encoding_preset,
+    normalize_rate_control,
 )
 from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
 from src.core.runner import FFmpegRunner, ProgressInfo
@@ -60,6 +61,7 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "enable_avx512": False,
     "cpu_affinity": [],
     "encoding_preset": "balanced",
+    "rate_control": "abr_1pass",
     "concurrency_mode": "auto",
 }
 
@@ -83,6 +85,7 @@ TASK_OPTION_KEYS: tuple[str, ...] = (
     "enable_avx512",
     "cpu_affinity",
     "encoding_preset",
+    "rate_control",
 )
 
 
@@ -231,6 +234,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
     enable_hw_scale = bool(data.get("enable_hw_scale", True))
     enable_avx512 = bool(data.get("enable_avx512", False))
     encoding_preset = normalize_encoding_preset(data.get("encoding_preset"))
+    rate_control = normalize_rate_control(data.get("rate_control"))
     available_cpus, _ = get_logical_cpus()
     cpu_affinity = normalize_cpu_affinity(data.get("cpu_affinity"), available_cpus)
 
@@ -248,6 +252,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
         enable_avx512=enable_avx512,
         cpu_affinity=cpu_affinity,
         encoding_preset=encoding_preset,
+        rate_control=rate_control,
     )
 
 
@@ -321,6 +326,7 @@ class AppBridge:
         available_cpus, _ = get_logical_cpus()
         prefs["cpu_affinity"] = normalize_cpu_affinity(prefs.get("cpu_affinity"), available_cpus)
         prefs["encoding_preset"] = normalize_encoding_preset(prefs.get("encoding_preset"))
+        prefs["rate_control"] = normalize_rate_control(prefs.get("rate_control"))
         return prefs
 
     def save_preferences(self, prefs: dict[str, Any]) -> dict[str, Any]:
@@ -342,6 +348,8 @@ class AppBridge:
                     merged[key] = normalize_cpu_affinity(prefs[key], available_cpus)
                 elif key == "encoding_preset":
                     merged[key] = normalize_encoding_preset(prefs[key])
+                elif key == "rate_control":
+                    merged[key] = normalize_rate_control(prefs[key])
                 else:
                     merged[key] = prefs[key]
         data["preferences"] = merged
@@ -639,6 +647,7 @@ class AppBridge:
         res = plan.to_dict()
         res["cpu_avx512"] = cpu_avx512
         res["encoding_preset"] = plan.encoding_preset
+        res["rate_control"] = plan.rate_control
         res["logical_cpus"] = logical_cpus
         res["cpu_core_types"] = get_cpu_core_types(logical_cpus)
         res["affinity_supported"] = affinity_supported()
@@ -1117,6 +1126,7 @@ class AppBridge:
                     on_fallback=_on_fallback,
                     task_id=task.id,
                     cpu_affinity=[] if use_custom else plan.affinity_cpus,
+                    first_pass_command=None if use_custom else (plan.first_pass_command or None),
                 )
 
                 if result.affinity_error:

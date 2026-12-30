@@ -93,6 +93,23 @@ def _parse_int(raw: str, default: int = 0) -> int:
         return default
 
 
+def _cleanup_passlog(command: list[str] | None) -> None:
+    """清理 2-pass 编码产生的临时统计文件（x264/x265 passlog）。"""
+    if not command:
+        return
+    try:
+        idx = command.index("-passlogfile")
+        prefix = Path(command[idx + 1])
+    except (ValueError, IndexError):
+        return
+    try:
+        for item in prefix.parent.glob(f"{prefix.name}*"):
+            if item.is_file():
+                item.unlink()
+    except OSError:
+        pass
+
+
 def _terminate_process(proc: subprocess.Popen[str]) -> bool:
     """安全中止单个 FFmpeg 子进程：先 terminate，2 秒超时后强制 kill。"""
     if proc.poll() is not None:
@@ -186,6 +203,7 @@ class FFmpegRunner:
         throttle_ms: int,
         emit_error_progress: bool,
         cpu_affinity: list[int] | None = None,
+        check_output: bool = True,
     ) -> RunResult:
         with self._lock:
             if task_id in self._cancelled_ids:
@@ -348,7 +366,11 @@ class FFmpegRunner:
         output_size_bytes = out_path.stat().st_size if out_path.is_file() else 0
         output_size_mb = round(output_size_bytes / (1024 * 1024), 2)
 
-        success = (not cancelled) and return_code == 0 and output_size_bytes > 0
+        success = (
+            (not cancelled)
+            and return_code == 0
+            and (not check_output or output_size_bytes > 0)
+        )
         error_message = ""
         if cancelled:
             error_message = "任务已取消"
@@ -395,26 +417,94 @@ class FFmpegRunner:
         on_fallback: FallbackCallback | None = None,
         task_id: str = "default",
         cpu_affinity: list[int] | None = None,
+        first_pass_command: list[str] | None = None,
     ) -> RunResult:
-        """执行 FFmpeg 命令；若全硬件管线非零退出（非用户取消）且存在回退命令，则自动无缝重试一次。"""
+        """执行 FFmpeg 命令；支持 2-pass 前置分析遍与全硬件失败回退。"""
         out_path = Path(output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
         with self._lock:
             self._cancelled_ids.discard(task_id)
 
+        prepass_elapsed = 0.0
+        prepass_affinity_error = ""
         try:
+            if first_pass_command:
+                def _prepass_progress(info: ProgressInfo) -> None:
+                    if on_progress is None:
+                        return
+                    on_progress(
+                        ProgressInfo(
+                            percent=round(info.percent * 0.15, 1),
+                            out_time_sec=info.out_time_sec,
+                            speed=info.speed,
+                            eta_sec=round(info.eta_sec * 0.85, 1)
+                            if info.eta_sec is not None
+                            else None,
+                            total_size_bytes=0,
+                            total_size_mb=0.0,
+                            status=info.status
+                            if info.status in ("cancelled", "error")
+                            else "running",
+                        )
+                    )
+
+                prepass = self._execute_once(
+                    task_id=task_id,
+                    command=first_pass_command,
+                    duration_sec=duration_sec,
+                    out_path=out_path,
+                    on_progress=_prepass_progress,
+                    throttle_ms=throttle_ms,
+                    emit_error_progress=True,
+                    cpu_affinity=cpu_affinity,
+                    check_output=False,
+                )
+                prepass_elapsed = prepass.elapsed_sec
+                prepass_affinity_error = prepass.affinity_error
+                if not prepass.success:
+                    return prepass
+
+                def _second_pass_progress(info: ProgressInfo) -> None:
+                    if on_progress is None:
+                        return
+                    on_progress(
+                        ProgressInfo(
+                            percent=round(15.0 + info.percent * 0.85, 1),
+                            out_time_sec=info.out_time_sec,
+                            speed=info.speed,
+                            eta_sec=round(info.eta_sec * 0.85, 1)
+                            if info.eta_sec is not None
+                            else None,
+                            total_size_bytes=info.total_size_bytes,
+                            total_size_mb=info.total_size_mb,
+                            status=info.status,
+                        )
+                    )
+
+                main_progress: ProgressCallback | None = _second_pass_progress
+            else:
+                main_progress = on_progress
+
             has_fallback = bool(fallback_command)
             first = self._execute_once(
                 task_id=task_id,
                 command=command,
                 duration_sec=duration_sec,
                 out_path=out_path,
-                on_progress=on_progress,
+                on_progress=main_progress,
                 throttle_ms=throttle_ms,
                 emit_error_progress=not has_fallback,
                 cpu_affinity=cpu_affinity,
             )
+            if prepass_elapsed > 0:
+                first.elapsed_sec = round(first.elapsed_sec + prepass_elapsed, 2)
+                first.avg_speed = (
+                    round(duration_sec / first.elapsed_sec, 2)
+                    if first.elapsed_sec > 0 and duration_sec > 0
+                    else 0.0
+                )
+                first.affinity_error = prepass_affinity_error or first.affinity_error
 
             if first.success or first.cancelled or not fallback_command:
                 return first
@@ -444,6 +534,7 @@ class FFmpegRunner:
             retry.affinity_error = first.affinity_error or retry.affinity_error
             return retry
         finally:
+            _cleanup_passlog(first_pass_command)
             with self._lock:
                 self._cancelled_ids.discard(task_id)
                 self._processes.pop(task_id, None)
