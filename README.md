@@ -1,10 +1,10 @@
-# Video Compressor (v1.6)
+# Video Compressor (v1.7)
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
 
-![Video Compressor v1.6 主界面](docs/screenshot.png)
+![Video Compressor v1.7 主界面](docs/screenshot.png)
 
 ## 核心特性
 
@@ -19,7 +19,9 @@
   - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，无论是否缩放分辨率均默认走全硬件解码零拷贝直通，显著降低 CPU 占用并进一步提速。
   - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
   - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
-- **现代暗色桌面交互、自适应多任务并发与透明命令预览（v1.6 升级）**
+- **现代暗色桌面交互、自适应多任务并发与引擎自管理（v1.7 升级）**
+  - **应用内 FFmpeg 手动检查更新与一键回滚（v1.7 新增）**：启动不自动联网；点击顶部 FFmpeg 版本徽章可手动查询 gyan.dev 最新正式版，流式下载并校验 SHA-256 与 `-version` 预检后安全替换，自动备份旧版至 `bin/backup/` 并重测硬件，兼容异常可一键秒级回滚。
+  - **Windows MotW 锁定双保险修复（v1.7 新增）**：便携包内置 `VideoCompressor.exe.config`（`loadFromRemoteSources`）+ 启动前静默清理 `_internal` 下 `.dll` 的 `Zone.Identifier` 标记，彻底解决浏览器下载解压后 `.NET` 拒绝加载 `Python.Runtime.dll` 的问题。
   - 支持全窗口原生拖拽导入（直接读取 `pywebviewFullPath`，不触发浏览器内存复制）与多文件批量队列；支持 **「应用到全部 / 仅当前视频」** 全局默认 + 单任务独立参数覆盖（编码器全队共用）。
   - **自适应 / 可选多任务并发（v1.6 新增）**：队列工具栏支持 `自动 / 1 / 2 / 3` 并发模式切换（默认 `自动`：全硬件管线保持 1 路避免争抢编码引擎，高核数 CPU 处理 1080p 软缩/软编时自动提升至 2 路）；并发启动初期若遇显存/会话上限异常退出，自动降级为单任务顺序压制并重新排队；支持单任务精准取消且互不干扰。
   - 一体化「压制前后对照设置表」实时预览原视频与预计压制后参数，支持 `.mp4` / `.mkv` 输出封装与 `2160p / 1440p / 1080p / 720p`、`60 / 30 / 24 fps` 快捷档位。
@@ -49,7 +51,8 @@ video-compressor/
 │   │   ├── hardware.py     # 并发硬件编码器 & 硬件缩放探测与按主机名缓存
 │   │   ├── probe.py        # ffprobe 视频元数据与旋转方向解析
 │   │   ├── planner.py      # 目标体积码率反推、智能分辨率计算与全硬件管线拼装
-│   │   └── runner.py       # FFmpeg 子进程管理、进度流解析、失败回退与安全中止
+│   │   ├── runner.py       # FFmpeg 子进程管理、进度流解析、失败回退与安全中止
+│   │   └── updater.py      # 应用内 FFmpeg 手动检查更新、SHA-256 校验与一键回滚
 │   └── ui/                 # 纯 HTML5 / CSS3 / Vanilla JS 暗色极简前端（零 CDN 依赖）
 ├── build.py                # PyInstaller --onedir --noconsole 绿色便携版一键打包脚本
 ├── test_stage1.py          # 核心后端命令行端到端验证脚本
@@ -78,7 +81,7 @@ py test_stage1.py [可选本地视频路径] [--target-mb 10]
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.6-win64-portable.zip`。
+打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.7-win64-portable.zip`。
 
 ## 开源协议 (License)
 

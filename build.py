@@ -14,8 +14,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "VideoCompressor"
-APP_VERSION = "v1.6"
+APP_VERSION = "v1.7"
 DIST_APP_DIR = ROOT / "dist" / APP_NAME
+
+EXE_CONFIG_XML = """<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <loadFromRemoteSources enabled="true"/>
+  </runtime>
+</configuration>
+"""
 
 
 def _resolve_ffmpeg_pair() -> tuple[Path | None, Path | None]:
@@ -107,6 +115,11 @@ def main() -> int:
     if license_src.is_file():
         shutil.copy2(license_src, DIST_APP_DIR / "LICENSE")
         print(f"[Bundle] {'LICENSE':<12} <- {license_src}")
+
+    # 写出 .exe.config 允许 .NET 加载来自互联网解压的 DLL（防 Windows MotW 锁定报错）
+    exe_config_path = DIST_APP_DIR / f"{APP_NAME}.exe.config"
+    exe_config_path.write_text(EXE_CONFIG_XML, encoding="utf-8")
+    print(f"[Bundle] {exe_config_path.name:<12} -> 允许加载带 MotW 标记的 .NET 程序集")
 
     # 统计发布目录总大小
     total_bytes = sum(f.stat().st_size for f in DIST_APP_DIR.rglob("*") if f.is_file())

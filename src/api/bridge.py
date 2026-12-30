@@ -12,6 +12,7 @@ import socket
 import subprocess
 import threading
 import uuid
+import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from src.core.hardware import detect_hardware, get_config_path
 from src.core.planner import EncodeOptions, build_encode_plan
 from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
 from src.core.runner import FFmpegRunner, ProgressInfo
+from src.core.updater import FFmpegUpdater, check_ffmpeg_update, get_ffmpeg_info
 
 VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv",
@@ -219,6 +221,9 @@ class AppBridge:
         self._degraded_to_single: bool = False
         self._worker_thread: threading.Thread | None = None
         self._hardware_info: dict[str, Any] | None = None
+        self._updater = FFmpegUpdater()
+        self._updating_ffmpeg = False
+        self._update_thread: threading.Thread | None = None
 
     def attach_window(self, window: Any) -> None:
         self._window = window
@@ -299,10 +304,92 @@ class AppBridge:
         return {
             "hostname": socket.gethostname(),
             "hardware": hw,
+            "ffmpeg_info": get_ffmpeg_info(),
             "preferences": prefs,
             "tasks": tasks_snapshot,
             "queue_running": running,
         }
+
+    def get_ffmpeg_info(self) -> dict[str, Any]:
+        """读取当前本机 FFmpeg 版本与备份信息（不联网）。"""
+        return get_ffmpeg_info()
+
+    def check_ffmpeg_update(self) -> dict[str, Any]:
+        """手动联网查询 gyan.dev 最新 FFmpeg 正式版。"""
+        return check_ffmpeg_update()
+
+    def start_ffmpeg_update(self) -> dict[str, Any]:
+        """后台流式下载、校验并替换 FFmpeg，完成后自动重新检测硬件。"""
+        with self._lock:
+            if self._queue_running:
+                return {"ok": False, "error": "压制队列正在运行中，请等待完成或中止后再更新 FFmpeg。"}
+            if self._updating_ffmpeg:
+                return {"ok": False, "error": "FFmpeg 更新正在进行中，请稍候。"}
+            self._updating_ffmpeg = True
+
+        def _worker() -> None:
+            try:
+                res = self._updater.update(
+                    on_progress=lambda p: self._emit("ffmpeg_update_progress", p)
+                )
+                hw_refreshed = None
+                if res.get("ok"):
+                    try:
+                        hw_refreshed = self.redetect_hardware()
+                    except Exception as exc:
+                        res["warning"] = f"FFmpeg 已更新，但重新检测硬件失败: {exc}"
+                payload = {
+                    **res,
+                    "ffmpeg_info": get_ffmpeg_info(),
+                    "hardware": hw_refreshed,
+                }
+                self._emit("ffmpeg_update_finished", payload)
+            finally:
+                with self._lock:
+                    self._updating_ffmpeg = False
+
+        self._update_thread = threading.Thread(target=_worker, daemon=True)
+        self._update_thread.start()
+        return {"ok": True}
+
+    def cancel_ffmpeg_update(self) -> dict[str, Any]:
+        """取消正在进行的 FFmpeg 下载。"""
+        self._updater.cancel()
+        return {"ok": True}
+
+    def rollback_ffmpeg(self) -> dict[str, Any]:
+        """从 bin/backup/ 一键回滚至上一版本 FFmpeg 并重新检测硬件。"""
+        with self._lock:
+            if self._queue_running:
+                return {"ok": False, "error": "压制队列正在运行中，无法回滚 FFmpeg。"}
+            if self._updating_ffmpeg:
+                return {"ok": False, "error": "FFmpeg 更新正在进行中，无法回滚。"}
+            self._updating_ffmpeg = True
+
+        try:
+            res = self._updater.rollback()
+            hw_refreshed = None
+            if res.get("ok"):
+                hw_refreshed = self.redetect_hardware()
+            return {
+                **res,
+                "ffmpeg_info": get_ffmpeg_info(),
+                "hardware": hw_refreshed,
+            }
+        finally:
+            with self._lock:
+                self._updating_ffmpeg = False
+
+    def open_external_url(self, url: str) -> dict[str, Any]:
+        """使用系统默认浏览器打开外部下载页（兜底）。"""
+        target = str(url or "").strip()
+        if not (target.startswith("https://") or target.startswith("http://")):
+            return {"ok": False, "error": "仅允许打开 HTTP/HTTPS 链接"}
+        try:
+            webbrowser.open(target)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def redetect_hardware(self) -> dict[str, Any]:
         """强制重新并发探测硬件编码器并刷新缓存。"""
@@ -704,6 +791,8 @@ class AppBridge:
     ) -> dict[str, Any]:
         """启动后台队列压制（支持自动/手动并发与异常降级）。"""
         with self._lock:
+            if self._updating_ffmpeg:
+                return {"ok": False, "error": "正在更新 FFmpeg，请等待更新完成后再开始压制。"}
             if self._queue_running:
                 return {"ok": False, "error": "压制队列正在运行中。"}
             pending = [t for t in self._tasks if t.status == "pending"]
@@ -1027,5 +1116,6 @@ class AppBridge:
         """中止所有正在运行的任务并停止整个队列（窗口关闭时亦调用此方法确保无残留 ffmpeg.exe）。"""
         with self._lock:
             self._abort_requested = True
+        self._updater.cancel()
         stopped_count = self._runner.cancel_all()
         return {"ok": True, "cancelled_running": stopped_count > 0, "stopped_count": stopped_count}
