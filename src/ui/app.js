@@ -52,6 +52,7 @@
     previewTimer: null,
     taskSyncTimer: null,
     pendingTaskSync: null,
+    pendingDeleteTaskId: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -60,10 +61,18 @@
   function showToast(message, type = "info") {
     const container = $("toast-container");
     const el = document.createElement("div");
-    el.className = `toast ${type === "error" ? "toast-error" : type === "success" ? "toast-success" : ""}`;
+    const cls =
+      type === "error"
+        ? "toast-error"
+        : type === "success"
+        ? "toast-success"
+        : type === "warn"
+        ? "toast-warn"
+        : "";
+    el.className = `toast ${cls}`.trim();
     el.textContent = message;
     container.appendChild(el);
-    setTimeout(() => el.remove(), 3200);
+    setTimeout(() => el.remove(), type === "warn" || type === "error" ? 4800 : 3200);
   }
 
   function formatCpuList(cpus) {
@@ -111,6 +120,7 @@
       const m = strategy.match(/\(.*,\s*(\d+k)\)/i);
       return m ? `原样复制 ${m[1]}` : "原样复制";
     }
+    if (strategy.includes("aac 64k")) return "转码 AAC 64k（单声道）";
     if (strategy.includes("aac 128k")) return "转码 AAC 128k";
     if (strategy.includes("aac 192k")) return "转码 AAC 192k";
     return strategy;
@@ -136,11 +146,18 @@
   }
 
   function qualityDesc(q) {
-    if (q <= 18) return `${q} · 极高画质`;
-    if (q <= 22) return `${q} · 高画质`;
+    if (q <= 17) return `${q} · 近无损（易膨胀）`;
+    if (q <= 21) return `${q} · 高画质`;
     if (q <= 26) return `${q} · 均衡推荐`;
-    if (q <= 30) return `${q} · 偏高压缩`;
+    if (q <= 31) return `${q} · 偏高压缩`;
     return `${q} · 极限压缩`;
+  }
+
+  function renderQualityBadge(q) {
+    const badge = $("quality-value-label");
+    if (!badge) return;
+    badge.textContent = qualityDesc(q);
+    badge.classList.toggle("is-warn", q <= 17);
   }
 
   function getApi() {
@@ -192,6 +209,7 @@
       copy: "无损音频",
       aac_192: "AAC 192k",
       aac_128: "AAC 128k",
+      aac_64: "AAC 64k",
     };
     if (opts.audio_mode && opts.audio_mode !== "smart") {
       parts.push(audioMap[opts.audio_mode] || opts.audio_mode);
@@ -451,6 +469,23 @@
     $("ffmpeg-modal").classList.add("hidden");
   }
 
+  function openDeleteConfirmModal(task) {
+    if (!task || !task.output_path) return;
+    state.pendingDeleteTaskId = task.id;
+    const outName = task.output_path.split(/[\\/]/).pop() || task.output_path;
+    $("confirm-delete-msg").textContent =
+      `确定将膨胀输出文件「${outName}」（${formatSize(task.output_size_mb)}）移入 Windows 回收站吗？原视频文件不会受影响。`;
+    const pathEl = $("confirm-delete-path");
+    pathEl.textContent = task.output_path;
+    pathEl.title = task.output_path;
+    $("confirm-delete-modal").classList.remove("hidden");
+  }
+
+  function closeDeleteConfirmModal() {
+    state.pendingDeleteTaskId = null;
+    $("confirm-delete-modal").classList.add("hidden");
+  }
+
   function getEncoderVendor(encoder) {
     if (!encoder) return "cpu";
     if (encoder.endsWith("_nvenc")) return "nvenc";
@@ -476,7 +511,7 @@
 
     const supported = Boolean(state.hardware && state.hardware.cpu_avx512);
     cb.disabled = !supported;
-    cb.checked = supported && activeOpts.enable_avx512 !== false;
+    cb.checked = supported && Boolean(activeOpts.enable_avx512);
     wrap.classList.toggle("disabled", !supported);
     desc.textContent = supported
       ? "CPU 支持 AVX-512，命令将显式加入 -cpuflags +avx512 与编码器 asm=avx512"
@@ -689,16 +724,36 @@
 
         const showProgress = t.status === "running" || t.status === "done";
         const pct = Math.max(0, Math.min(100, t.percent || 0));
-        const fillClass = t.status === "done" ? "done" : t.status === "error" ? "error" : "";
+        const isInflated = t.status === "done" && Boolean(t.size_inflated);
+        const fillClass =
+          t.status === "done"
+            ? isInflated
+              ? "warn"
+              : "done"
+            : t.status === "error"
+            ? "error"
+            : "";
         const etaStr = t.eta_sec != null ? formatDuration(t.eta_sec) : "--";
+        const curSizeMb = t.current_size_mb || t.output_size_mb;
+        const isRunningOverSize =
+          t.status === "running" && m.file_size_mb > 0 && curSizeMb > m.file_size_mb;
 
         let resultBlock = "";
         if (t.status === "done") {
-          const errTag =
-            t.error_pct != null ? ` (${t.error_pct > 0 ? "+" : ""}${t.error_pct.toFixed(2)}%)` : "";
+          let deltaTag = "";
+          if (isInflated) {
+            deltaTag =
+              t.size_change_pct != null && t.size_change_pct > 0
+                ? `（比原文件大 +${t.size_change_pct.toFixed(1)}%）`
+                : "（未小于原文件）";
+          } else if (t.error_pct != null) {
+            deltaTag = ` (${t.error_pct > 0 ? "+" : ""}${t.error_pct.toFixed(2)}%)`;
+          } else if (t.size_change_pct != null && t.size_change_pct < 0) {
+            deltaTag = `（节省 ${Math.abs(t.size_change_pct).toFixed(1)}%）`;
+          }
           resultBlock = `
             <div class="task-result-row">
-              <span class="result-size">压制后 ${formatSize(t.output_size_mb)}${errTag}</span>
+              <span class="result-size ${isInflated ? "result-size-warn" : ""}">压制后 ${formatSize(t.output_size_mb)}${deltaTag}</span>
               <span class="meta-chip-subtle">耗时 ${t.elapsed_sec.toFixed(1)}s · 均速 ${t.avg_speed.toFixed(2)}x</span>
             </div>`;
         } else if (t.status === "error" && t.error_message) {
@@ -715,10 +770,16 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
             </button>`);
         }
-        if (t.status === "done" && t.output_path) {
+        if (t.status === "done" && t.output_path && !t.output_deleted) {
           actionButtons.push(`
             <button type="button" class="icon-btn" data-action="reveal" data-path="${escapeHtml(t.output_path)}" title="打开输出位置">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+            </button>`);
+        }
+        if (isInflated && t.output_path && !t.output_deleted) {
+          actionButtons.push(`
+            <button type="button" class="icon-btn icon-btn-warn" data-action="delete_output" data-id="${t.id}" title="将膨胀输出文件移入回收站">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
             </button>`);
         }
         if (t.status === "error" || t.status === "cancelled" || t.status === "done") {
@@ -749,12 +810,22 @@
           ? `<span class="scale-badge scale-badge-custom">已单独设置</span>`
           : "";
 
+        const inflateBadge = isInflated
+          ? `<span class="scale-badge scale-badge-warn">${t.output_deleted ? "已清理" : "体积增大"}</span>`
+          : "";
+
         const customSummary = t.custom_options
           ? `<div class="task-custom-summary" data-custom-summary-id="${t.id}">${escapeHtml(formatCustomSummary(t.custom_options))}</div>`
           : "";
 
         const fallbackBanner = t.fallback_notice
           ? `<div class="task-fallback-note">${escapeHtml(t.fallback_notice)}</div>`
+          : "";
+
+        const inflateBanner = isInflated
+          ? t.output_deleted
+            ? `<div class="task-deleted-note">已将膨胀输出文件移出，原视频未受影响</div>`
+            : `<div class="task-inflate-note">输出文件大于原视频，建议保留原文件，或改用「目标体积」模式 / 调高 Q 值后重试。</div>`
           : "";
 
         return `
@@ -764,6 +835,7 @@
               <div class="task-actions-inline">
                 ${customBadge}
                 ${scalePill}
+                ${inflateBadge}
                 <span class="status-pill status-${t.status}">${statusLabel(t.status)}</span>
                 ${actionButtons.join("")}
               </div>
@@ -785,12 +857,13 @@
                 </div>
                 <div class="progress-stats">
                   <span class="js-pct">${pct.toFixed(1)}% · 倍速 ${(t.speed || 0).toFixed(2)}x</span>
-                  <span class="js-eta">ETA ${etaStr} · 已生成 ${formatSize(t.current_size_mb || t.output_size_mb)}</span>
+                  <span class="js-eta ${isRunningOverSize ? "is-over-size" : ""}">ETA ${etaStr} · 已生成 ${formatSize(curSizeMb)}${isRunningOverSize ? "（已超原体积）" : ""}</span>
                 </div>
               </div>`
                 : ""
             }
             ${resultBlock}
+            ${inflateBanner}
           </div>`;
       })
       .join("");
@@ -814,7 +887,14 @@
     if (pctEl) pctEl.textContent = `${(p.percent || 0).toFixed(1)}% · 倍速 ${(p.speed || 0).toFixed(2)}x`;
     if (etaEl) {
       const etaStr = p.eta_sec != null ? formatDuration(p.eta_sec) : "--";
-      etaEl.textContent = `ETA ${etaStr} · 已生成 ${formatSize(p.current_size_mb)}`;
+      const overSize = Boolean(
+        task &&
+          task.media &&
+          task.media.file_size_mb > 0 &&
+          p.current_size_mb > task.media.file_size_mb
+      );
+      etaEl.classList.toggle("is-over-size", overSize);
+      etaEl.textContent = `ETA ${etaStr} · 已生成 ${formatSize(p.current_size_mb)}${overSize ? "（已超原体积）" : ""}`;
     }
   }
 
@@ -833,7 +913,7 @@
     });
 
     $("quality-range").value = o.quality;
-    $("quality-value-label").textContent = qualityDesc(Number(o.quality));
+    renderQualityBadge(Number(o.quality));
 
     $("resolution-select").value = o.resolution || "original";
     $("fps-select").value = o.max_fps ? String(o.max_fps) : "original";
@@ -1013,7 +1093,10 @@
       outBrEl.textContent = `动态码率 (Q${proj.quality ?? state.options.quality})`;
       outBrEl.className = "cmp-val";
       outBrSubEl.textContent = "由画面复杂度自适应分配";
-      $("calc-hint").textContent = "画质优先模式下输出体积随画面细节动态浮动。";
+      const isModernCodec = proj.video_codec === "HEVC" || proj.video_codec === "AV1";
+      $("calc-hint").textContent = isModernCodec
+        ? "画质优先模式下体积随画面复杂度浮动（当前编码器常用区间 Q22~28，过低易反增体积）。"
+        : "画质优先模式下体积随画面复杂度浮动（当前编码器常用区间 Q18~24，过低易反增体积）。";
     }
 
     // 6. 音频
@@ -1130,7 +1213,7 @@
     } else if (event === "task_progress") {
       patchTaskProgress(payload);
     } else if (event === "task_notice") {
-      if (payload && payload.message) showToast(payload.message, "info");
+      if (payload && payload.message) showToast(payload.message, payload.level || "info");
     } else if (event === "queue_finished") {
       state.tasks = payload.tasks || [];
       state.queueRunning = false;
@@ -1346,6 +1429,9 @@
         else if (action === "reveal") {
           const res = await getApi().reveal_file(actionBtn.dataset.path);
           if (res && !res.ok) showToast(res.error || "无法打开目录", "error");
+        } else if (action === "delete_output") {
+          const targetTask = state.tasks.find((t) => t.id === id);
+          if (targetTask) openDeleteConfirmModal(targetTask);
         }
         return;
       }
@@ -1407,7 +1493,7 @@
     // 画质滑块
     $("quality-range").addEventListener("input", (e) => {
       const q = Number(e.target.value);
-      $("quality-value-label").textContent = qualityDesc(q);
+      renderQualityBadge(q);
       updateActiveOption({ quality: q });
     });
 
@@ -1543,6 +1629,39 @@
     $("btn-close-ffmpeg-modal").addEventListener("click", closeFfmpegModal);
     $("ffmpeg-modal").addEventListener("click", (e) => {
       if (e.target === $("ffmpeg-modal")) closeFfmpegModal();
+    });
+
+    // 删除膨胀输出文件确认弹窗
+    $("btn-close-delete-modal").addEventListener("click", closeDeleteConfirmModal);
+    $("btn-cancel-delete-modal").addEventListener("click", closeDeleteConfirmModal);
+    $("confirm-delete-modal").addEventListener("click", (e) => {
+      if (e.target === $("confirm-delete-modal")) closeDeleteConfirmModal();
+    });
+    $("btn-confirm-delete-output").addEventListener("click", async () => {
+      const taskId = state.pendingDeleteTaskId;
+      if (!taskId) return;
+      const btn = $("btn-confirm-delete-output");
+      btn.disabled = true;
+      try {
+        const res = await getApi().delete_output_file(taskId);
+        closeDeleteConfirmModal();
+        if (res && res.ok) {
+          if (res.already_missing) {
+            showToast("输出文件已不存在，已更新状态", "info");
+          } else if (res.recycled) {
+            showToast("已将膨胀输出文件移入回收站", "success");
+          } else {
+            showToast("已删除膨胀输出文件", "success");
+          }
+        } else {
+          showToast((res && res.error) || "删除输出文件失败", "error");
+        }
+      } catch (err) {
+        closeDeleteConfirmModal();
+        showToast(`删除输出文件失败: ${err}`, "error");
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     $("btn-ff-open-page").addEventListener("click", async () => {

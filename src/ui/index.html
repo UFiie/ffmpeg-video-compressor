@@ -7,7 +7,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Compressor v1.7 — 硬件加速视频精准压制</title>
+  <title>Video Compressor v1.8 — 硬件加速视频精准压制</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -82,6 +82,29 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
     </div>
   </div>
 
+  <!-- 删除膨胀输出文件轻量确认弹窗 -->
+  <div id="confirm-delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-delete-title">
+    <div class="modal-card modal-card-compact">
+      <div class="modal-header">
+        <h3 class="modal-title" id="confirm-delete-title">移入回收站</h3>
+        <button type="button" class="icon-btn" id="btn-close-delete-modal" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-delete-msg" id="confirm-delete-msg">确定要将该输出文件移入回收站吗？</p>
+        <div class="confirm-delete-path" id="confirm-delete-path" title=""></div>
+      </div>
+      <div class="modal-footer">
+        <div class="modal-footer-left"></div>
+        <div class="modal-footer-right">
+          <button type="button" id="btn-cancel-delete-modal" class="btn btn-ghost btn-sm">取消</button>
+          <button type="button" id="btn-confirm-delete-output" class="btn btn-danger btn-sm">移入回收站</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- 1. 顶部状态栏 -->
     <header class="topbar">
@@ -93,7 +116,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           </svg>
         </div>
         <div>
-          <div class="brand-name">Video Compressor <span class="meta-chip meta-chip-subtle">v1.7</span></div>
+          <div class="brand-name">Video Compressor <span class="meta-chip meta-chip-subtle">v1.8</span></div>
           <div class="brand-meta">
             <span class="meta-chip" id="hostname-badge">检测主机中...</span>
             <span class="meta-chip meta-chip-subtle" id="probe-time-badge">--</span>
@@ -252,7 +275,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
               value="24"
             />
             <div class="range-scale">
-              <span>画质优先 (14)</span>
+              <span>近无损/易膨胀 (14)</span>
               <span>均衡推荐 (24)</span>
               <span>体积优先 (36)</span>
             </div>
@@ -362,6 +385,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
                     <option value="copy">无损复制原音轨</option>
                     <option value="aac_192">转码 AAC 192k</option>
                     <option value="aac_128">转码 AAC 128k</option>
+                    <option value="aac_64">转码 AAC 64k（语音/录屏）</option>
                   </select>
                   <div class="cmp-sub" id="cmp-out-audio">--</div>
                 </div>
