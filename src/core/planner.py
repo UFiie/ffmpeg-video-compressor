@@ -88,7 +88,7 @@ class EncodeOptions:
     mode: str = "target_size"  # "target_size" | "quality"
     target_size_mb: float | None = None
     quality: int = 24
-    audio_mode: str = "smart"  # "smart" | "copy" | "aac_192" | "aac_128"
+    audio_mode: str = "smart"  # "smart" | "copy" | "aac_192" | "aac_128" | "aac_64"
     resolution: str = "original"  # "original" | "2160p" | "1440p" | "1080p" | "720p"
     max_fps: int | None = None  # None | 60 | 30 | 24
     output_dir: str | None = None
@@ -203,6 +203,9 @@ def _plan_audio(media: MediaInfo, audio_mode: str) -> tuple[list[str], float, st
     if audio_mode == "copy":
         est_kbps = primary.bitrate_kbps if primary.bitrate_kbps > 0 else 128.0
         return ["-c:a", "copy"], est_kbps, f"copy ({primary.codec}, {est_kbps:.0f}k)"
+
+    if audio_mode == "aac_64":
+        return ["-c:a", "aac", "-b:a", "64k", "-ac", "1"], 64.0, "transcode (aac 64k mono)"
 
     if audio_mode == "aac_128":
         return ["-c:a", "aac", "-b:a", "128k"], 128.0, "transcode (aac 128k)"
@@ -493,6 +496,49 @@ def build_encode_plan(
         rotation=media.rotation,
         resolution=options.resolution,
     )
+
+    # 事前膨胀风险预警（画质优先模式 + 音频升码率检查）
+    if options.mode == "quality":
+        is_modern_target = options.encoder.startswith(("hevc", "av1")) or options.encoder == "libx265"
+        aggressive_q = 24 if is_modern_target else 20
+        src_pixels = media.display_width * media.display_height
+        out_pixels = (target_res[0] * target_res[1]) if target_res is not None else src_pixels
+        downscale_ratio = (out_pixels / src_pixels) if src_pixels > 0 else 1.0
+
+        bpp: float | None = None
+        if media.video_bitrate_kbps > 0 and src_pixels > 0 and media.fps > 0:
+            bpp = (media.video_bitrate_kbps * 1000.0) / (src_pixels * media.fps)
+
+        src_is_modern = (media.video_codec or "").lower() in ("hevc", "h265", "av1", "vp9")
+        bpp_threshold = 0.04 if src_is_modern else 0.025
+        is_low_bitrate_src = media.video_bitrate_kbps > 0 and (
+            media.video_bitrate_kbps < 800.0 or (bpp is not None and bpp < bpp_threshold)
+        )
+
+        if downscale_ratio >= 0.5 and is_low_bitrate_src and options.quality <= aggressive_q:
+            rec_range = "26~30" if is_modern_target else "23~26"
+            warnings.append(
+                f"高膨胀风险：原视频码率已较低（{media.video_bitrate_kbps:.0f} kbps），当前画质优先（Q{options.quality}）极可能导致压制后体积大于原文件且无法提升画质；建议调高画质值（如 {rec_range}）、改用「目标体积」模式，或直接保留原文件。"
+            )
+        elif options.quality <= 17:
+            rec_range = "22~28" if is_modern_target else "18~24"
+            warnings.append(
+                f"当前画质值（Q{options.quality}）属于近无损档位，输出码率通常极高且容易比原文件更大，日常高画质压制建议选择 Q{rec_range}。"
+            )
+
+    if media.has_audio and options.audio_mode in ("aac_192", "aac_128", "aac_64"):
+        primary_audio = media.primary_audio
+        target_audio_map = {"aac_192": 192.0, "aac_128": 128.0, "aac_64": 64.0}
+        target_audio_kbps = target_audio_map[options.audio_mode]
+        if (
+            primary_audio is not None
+            and primary_audio.codec in SMART_COPY_AUDIO_CODECS
+            and 0 < primary_audio.bitrate_kbps <= target_audio_kbps - 16.0
+        ):
+            advice = "改用「智能（推荐）」" if options.audio_mode == "aac_64" else "改用「智能（推荐）」或更低码率"
+            warnings.append(
+                f"音频体积提示：原音轨为 {primary_audio.codec.upper()} {primary_audio.bitrate_kbps:.0f}k，转码为 AAC {target_audio_kbps:.0f}k 会额外增加体积，建议{advice}。"
+            )
 
     scale_mode = "none"
     scale_filter = ""

@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 APP_NAME = "VideoCompressor"
-APP_VERSION = "v1.7"
+APP_VERSION = "v1.8"
 DIST_APP_DIR = ROOT / "dist" / APP_NAME
 
 EXE_CONFIG_XML = """<?xml version="1.0" encoding="utf-8"?>

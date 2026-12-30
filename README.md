@@ -1,10 +1,10 @@
-# Video Compressor (v1.7)
+# Video Compressor (v1.8)
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
 
-![Video Compressor v1.7 主界面](docs/screenshot.png)
+![Video Compressor v1.8 主界面](docs/screenshot.png)
 
 ## 核心特性
 
@@ -13,13 +13,15 @@
   - 同时实测各阵营硬件缩放滤镜（`scale_cuda` / `scale_qsv` / `vpp_qsv` / `vpp_amf`）以及 **AV1 B 帧能力**（`av1_amf` 的 `-max_b_frames 3 -bf 2`、`av1_nvenc` 的 `-bf 3`，v1.6 新增），仅在确认支持的架构上自动注入，不支持的设备（如 RDNA 3 核显）自动省略防报错；全部能力按主机名（`hostname`）缓存至同级 `config.json`。
 - **精准控体积码率反推**
   - 根据视频时长、目标体积与音轨码率自动反推视频目标码率，实测体积误差稳定在 **+0% ~ -6%** 区间。
-  - **智能音频策略**：原音轨为 AAC / Opus 且码率 ≤ 256 kbps 时直接无损 `-c:a copy`，否则自动转码 AAC 192k。
-  - 内置低码率预警（`< 500 kbps`）与目标体积校验，防止画质崩坏或无效压制。
+  - **智能音频策略**：原音轨为 AAC / Opus 且码率 ≤ 256 kbps 时直接无损 `-c:a copy`，否则自动转码 AAC 192k；支持手动选择无损复制、`AAC 192k`、`AAC 128k` 及面向会议/课程录屏的 **`AAC 64k（语音/录屏，单声道）`**（v1.8 新增）。
+  - 内置低码率预警（`< 500 kbps`）、目标体积校验，以及画质优先模式下的**低码率片源/近无损档位事前膨胀预警**与音频升码率提示（v1.8 新增）。
 - **全硬件解码 + 缩放 / 直通零拷贝管线（v1.3 升级）**
   - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，无论是否缩放分辨率均默认走全硬件解码零拷贝直通，显著降低 CPU 占用并进一步提速。
   - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
   - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
-- **现代暗色桌面交互、自适应多任务并发与引擎自管理（v1.7 升级）**
+- **现代暗色桌面交互、自适应多任务并发与引擎自管理（v1.8 升级）**
+  - **压制体积膨胀防护与一键清理（v1.8 新增）**：压制进行中实时比对已生成体积并高亮超原体积状态；完成后若输出反而大于原视频，自动弹出警告、高亮膨胀比例，并支持经轻量确认一键将膨胀输出文件移入 Windows 回收站（严格保护原视频）。
+  - **CPU 软编精细化控制（AVX-512 & CPU 亲和性）**：使用 CPU 软件编码时支持 AVX-512 指令集开关、逻辑 CPU 亲和性绑定（支持混合架构 P/E 核一键选择与 `libx265` 掩码持续约束），并修复 AVX-512 复选框默认状态判断。
   - **应用内 FFmpeg 手动检查更新与一键回滚（v1.7 新增）**：启动不自动联网；点击顶部 FFmpeg 版本徽章可手动查询 gyan.dev 最新正式版，流式下载并校验 SHA-256 与 `-version` 预检后安全替换，自动备份旧版至 `bin/backup/` 并重测硬件，兼容异常可一键秒级回滚。
   - **Windows MotW 锁定双保险修复（v1.7 新增）**：便携包内置 `VideoCompressor.exe.config`（`loadFromRemoteSources`）+ 启动前静默清理 `_internal` 下 `.dll` 的 `Zone.Identifier` 标记，彻底解决浏览器下载解压后 `.NET` 拒绝加载 `Python.Runtime.dll` 的问题。
   - 支持全窗口原生拖拽导入（直接读取 `pywebviewFullPath`，不触发浏览器内存复制）与多文件批量队列；支持 **「应用到全部 / 仅当前视频」** 全局默认 + 单任务独立参数覆盖（编码器全队共用）。
@@ -81,7 +83,7 @@ py test_stage1.py [可选本地视频路径] [--target-mb 10]
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.7-win64-portable.zip`。
+打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.8-win64-portable.zip`。
 
 ## 开源协议 (License)
 

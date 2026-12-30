@@ -644,6 +644,15 @@ body {
   color: var(--text);
 }
 
+.icon-btn-warn {
+  color: #fbbf24;
+}
+
+.icon-btn-warn:hover {
+  background: var(--warning-soft);
+  color: #fde68a;
+}
+
 .icon-btn svg {
   width: 14px;
   height: 14px;
@@ -681,6 +690,10 @@ body {
   background: var(--success);
 }
 
+.progress-fill.warn {
+  background: var(--warning);
+}
+
 .progress-fill.error {
   background: var(--danger);
 }
@@ -693,6 +706,11 @@ body {
   font-size: 11.5px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.progress-stats .is-over-size {
+  color: #fbbf24;
+  font-weight: 600;
 }
 
 .task-result-row {
@@ -710,6 +728,10 @@ body {
 .result-size {
   color: #34d399;
   font-weight: 600;
+}
+
+.result-size-warn {
+  color: #fbbf24;
 }
 
 .result-err {
@@ -1206,6 +1228,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.quality-badge.is-warn {
+  color: #fbbf24;
+}
+
 .range-input {
   width: 100%;
   accent-color: var(--accent);
@@ -1376,7 +1402,8 @@ body {
   color: #cbd5e1;
 }
 
-.scale-badge-fallback {
+.scale-badge-fallback,
+.scale-badge-warn {
   background: var(--warning-soft);
   color: #fbbf24;
 }
@@ -1567,6 +1594,48 @@ body {
   color: #fcd34d;
 }
 
+.task-inflate-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--warning-soft);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  color: #fcd34d;
+  line-height: 1.45;
+}
+
+.task-deleted-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text-secondary);
+}
+
+.modal-card-compact {
+  width: min(420px, 92vw);
+}
+
+.confirm-delete-msg {
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: 1.55;
+  margin-bottom: 8px;
+}
+
+.confirm-delete-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  word-break: break-all;
+}
+
 .toggle-wrap {
   display: inline-flex;
   align-items: center;
@@ -1686,6 +1755,11 @@ body {
 .toast.toast-success {
   border-color: rgba(16, 185, 129, 0.5);
   color: #6ee7b7;
+}
+
+.toast.toast-warn {
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
 }
 
 /* 自定义暗色滚动条 */

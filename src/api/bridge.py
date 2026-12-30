@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shlex
@@ -89,6 +90,54 @@ def _extract_task_options(data: dict[str, Any]) -> dict[str, Any]:
     return {k: data[k] for k in TASK_OPTION_KEYS if k in data}
 
 
+def _move_to_recycle_bin(path: Path) -> bool:
+    """在 Windows 上通过 Shell API 将文件移入回收站；成功返回 True，不可用或失败返回 False。"""
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+
+        class _SHFILEOPSTRUCTW(ctypes.Structure):
+            if ctypes.sizeof(ctypes.c_void_p) == 4:
+                _pack_ = 1
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("wFunc", wintypes.UINT),
+                ("pFrom", ctypes.c_void_p),
+                ("pTo", ctypes.c_void_p),
+                ("fFlags", ctypes.c_uint16),
+                ("fAnyOperationsAborted", wintypes.BOOL),
+                ("hNameMappings", wintypes.LPVOID),
+                ("lpszProgressTitle", ctypes.c_void_p),
+            ]
+
+        FO_DELETE = 0x0003
+        FOF_SILENT = 0x0004
+        FOF_NOCONFIRMATION = 0x0010
+        FOF_ALLOWUNDO = 0x0040
+        FOF_NOERRORUI = 0x0400
+
+        # pFrom 需以双 NUL 结尾；create_unicode_buffer(s + "\0") 会自动追加第二个结尾 NUL
+        buf = ctypes.create_unicode_buffer(f"{path}\0")
+        op = _SHFILEOPSTRUCTW()
+        op.hwnd = None
+        op.wFunc = FO_DELETE
+        op.pFrom = ctypes.addressof(buf)
+        op.pTo = None
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+        op.fAnyOperationsAborted = False
+        op.hNameMappings = None
+        op.lpszProgressTitle = None
+
+        shell32 = ctypes.windll.shell32
+        shell32.SHFileOperationW.argtypes = [ctypes.POINTER(_SHFILEOPSTRUCTW)]
+        shell32.SHFileOperationW.restype = ctypes.c_int
+        rc = shell32.SHFileOperationW(ctypes.byref(op))
+        return rc == 0 and not bool(op.fAnyOperationsAborted) and not path.exists()
+    except Exception:
+        return False
+
+
 @dataclass
 class QueueTask:
     id: str
@@ -102,6 +151,9 @@ class QueueTask:
     output_size_mb: float = 0.0
     target_size_mb: float | None = None
     error_pct: float | None = None
+    size_change_pct: float | None = None
+    size_inflated: bool = False
+    output_deleted: bool = False
     elapsed_sec: float = 0.0
     avg_speed: float = 0.0
     error_message: str = ""
@@ -124,6 +176,9 @@ class QueueTask:
             "output_size_mb": self.output_size_mb,
             "target_size_mb": self.target_size_mb,
             "error_pct": self.error_pct,
+            "size_change_pct": self.size_change_pct,
+            "size_inflated": self.size_inflated,
+            "output_deleted": self.output_deleted,
             "elapsed_sec": self.elapsed_sec,
             "avg_speed": self.avg_speed,
             "error_message": self.error_message,
@@ -684,6 +739,9 @@ class AppBridge:
                     t.current_size_mb = 0.0
                     t.error_message = ""
                     t.error_pct = None
+                    t.size_change_pct = None
+                    t.size_inflated = False
+                    t.output_deleted = False
                     t.scale_mode = "none"
                     t.scale_filter = ""
                     t.fallback_notice = ""
@@ -757,6 +815,50 @@ class AppBridge:
             return {"ok": True}
         except OSError as exc:
             return {"ok": False, "error": str(exc)}
+
+    def delete_output_file(self, task_id: str) -> dict[str, Any]:
+        """安全删除指定任务的输出文件（优先移入 Windows 回收站，绝不删除原视频）。"""
+        with self._lock:
+            task = next((t for t in self._tasks if t.id == task_id), None)
+            if task is None:
+                return {"ok": False, "error": "未找到指定任务"}
+            if task.status == "running":
+                return {"ok": False, "error": "任务正在压制中，无法删除输出文件"}
+            if not task.output_path:
+                return {"ok": False, "error": "当前任务没有可删除的输出文件"}
+            out_path = Path(task.output_path).resolve()
+            src_path = Path(task.media.path).resolve()
+
+        if out_path == src_path:
+            return {"ok": False, "error": "安全保护：输出路径与原视频相同，已阻止删除"}
+
+        recycled = False
+        already_missing = False
+        if not out_path.exists():
+            already_missing = True
+        else:
+            recycled = _move_to_recycle_bin(out_path)
+            if not recycled:
+                try:
+                    out_path.unlink()
+                except OSError as exc:
+                    return {"ok": False, "error": f"删除输出文件失败：{exc}"}
+
+        with self._lock:
+            for t in self._tasks:
+                if t.id == task_id:
+                    t.output_deleted = True
+                    break
+
+        self._emit(
+            "queue_updated",
+            {"tasks": self._snapshot_tasks(), "queue_running": self._queue_running},
+        )
+        return {
+            "ok": True,
+            "recycled": recycled,
+            "already_missing": already_missing,
+        }
 
     def _build_task_effective_options(
         self,
@@ -884,6 +986,10 @@ class AppBridge:
                 task.eta_sec = None
                 task.current_size_mb = 0.0
                 task.error_message = ""
+                task.error_pct = None
+                task.size_change_pct = None
+                task.size_inflated = False
+                task.output_deleted = False
                 task.fallback_notice = ""
                 self._running_task_ids.add(task.id)
                 return task, self._effective_concurrency
@@ -1020,6 +1126,7 @@ class AppBridge:
                     )
 
                 degrade_notice = ""
+                inflate_notice = ""
                 with self._lock:
                     task.elapsed_sec = result.elapsed_sec
                     task.avg_speed = result.avg_speed
@@ -1057,6 +1164,23 @@ class AppBridge:
                                 ((result.output_size_mb - task.target_size_mb) / task.target_size_mb) * 100.0,
                                 2,
                             )
+                        if task.media.file_size_bytes > 0:
+                            task.size_change_pct = round(
+                                ((result.output_size_bytes - task.media.file_size_bytes) / task.media.file_size_bytes)
+                                * 100.0,
+                                1,
+                            )
+                            task.size_inflated = result.output_size_bytes >= task.media.file_size_bytes
+                            if task.size_inflated:
+                                pct_txt = (
+                                    f"+{task.size_change_pct:.1f}%"
+                                    if task.size_change_pct > 0
+                                    else "未小于原文件"
+                                )
+                                inflate_notice = (
+                                    f"「{task.media.filename}」压制后体积增大"
+                                    f"（{task.media.file_size_mb:.2f} MB → {result.output_size_mb:.2f} MB，{pct_txt}），建议保留原文件"
+                                )
                     else:
                         task.status = "error"
                         task.error_message = result.error_message
@@ -1065,6 +1189,11 @@ class AppBridge:
 
                 if degrade_notice:
                     self._emit("task_notice", {"task_id": task.id, "message": degrade_notice})
+                if inflate_notice:
+                    self._emit(
+                        "task_notice",
+                        {"task_id": task.id, "message": inflate_notice, "level": "warn"},
+                    )
 
                 self._emit(
                     "queue_updated",
