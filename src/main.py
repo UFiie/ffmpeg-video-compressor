@@ -165,13 +165,9 @@ def main() -> None:
         _bind_native_drag_and_drop(window, bridge)
         bridge.configure_native_window()
 
-    def on_closing() -> bool:
-        bridge.abort_all()
-        return True
-
     window.events.shown += on_shown
     window.events.loaded += on_loaded
-    window.events.closing += on_closing
+    window.events.closing += bridge._on_closing
 
     webview.start(debug=False, icon=_resolve_app_icon())
 

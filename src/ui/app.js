@@ -91,6 +91,7 @@
       rate_control: "abr_1pass",
       concurrency_mode: "auto",
       theme: "light",
+      close_action: "ask",
     },
     manualCmdEnabled: false,
     affinityManualOpen: false,
@@ -303,6 +304,24 @@
         api.save_theme(safe).catch(() => {});
       }
     }
+  }
+
+  function applyCloseAction(action, { persist = false } = {}) {
+    const safe = action === "tray" || action === "exit" ? action : "ask";
+    state.options.close_action = safe;
+    const seg = $("close-action-seg");
+    if (seg) {
+      seg.querySelectorAll("[data-close-action]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.closeAction === safe);
+      });
+    }
+    if (persist) {
+      const api = getApi();
+      if (api && api.save_close_action) {
+        return api.save_close_action(safe).catch(() => {});
+      }
+    }
+    return Promise.resolve();
   }
 
   function applyWindowState(ws) {
@@ -1154,7 +1173,7 @@
   // ==================== 应用版本气泡与自动更新弹窗 ====================
   function renderAppVersionBadge() {
     const info = state.appInfo;
-    const tag = (info && info.current_tag) || "v1.11";
+    const tag = (info && info.current_tag) || "v1.12";
     const ready = info && info.ready_update;
 
     const titleVer = $("app-title-version");
@@ -1209,7 +1228,7 @@
     const lockedByQueue = state.queueRunning || state.ffmpegUpdating;
 
     const curVerEl = $("app-cur-version");
-    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.11";
+    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.12";
 
     const modePill = $("app-mode-pill");
     if (modePill) {
@@ -1709,8 +1728,6 @@
               t.size_change_pct != null && t.size_change_pct > 0
                 ? `（比原文件大 +${t.size_change_pct.toFixed(1)}%）`
                 : "（未小于原文件）";
-          } else if (t.error_pct != null) {
-            deltaTag = ` (${t.error_pct > 0 ? "+" : ""}${t.error_pct.toFixed(2)}%)`;
           } else if (t.size_change_pct != null && t.size_change_pct < 0) {
             deltaTag = `（节省 ${Math.abs(t.size_change_pct).toFixed(1)}%）`;
           }
@@ -2280,8 +2297,61 @@
     renderFfmpegModal();
   }
 
+  function showCloseDialog({ running, tray, close_action: closeAction, error }) {
+    if (closeAction) {
+      applyCloseAction(closeAction, { persist: false });
+    }
+    const dialog = $("close-dialog");
+    const rememberBox = $("close-remember");
+    const rememberWrap = $("close-remember-wrap");
+    $("close-title").textContent = running ? "正在压制，确定要退出吗？" : "关闭窗口";
+    const background = tray ? "最小化到托盘后，压制会在后台继续。" : "";
+    $("close-message").textContent = running
+      ? background + "退出会停止整个队列，当前进度无法续压。输出目录中可能留下无法播放的文件，下次需要从头压制。"
+      : tray ? "最小化到托盘后，单击托盘图标即可恢复窗口。" : "确定要退出软件吗？";
+    if (rememberBox) rememberBox.checked = false;
+    if (rememberWrap) rememberWrap.classList.toggle("hidden", !tray);
+    if (error) {
+      $("close-error").textContent = error;
+      $("close-error").classList.remove("hidden");
+    } else {
+      $("close-error").classList.add("hidden");
+    }
+    $("close-tray").classList.toggle("hidden", !tray);
+    $("close-exit").textContent = running ? "停止压制并退出" : "退出软件";
+    $("close-exit").className = running ? "cta-blue-btn stopping" : "glass-btn";
+    $("close-exit").onclick = async () => {
+      if (rememberBox && rememberBox.checked) {
+        await applyCloseAction("exit", { persist: true });
+      }
+      const result = await getApi().window_exit(running);
+      if (!result.ok) {
+        $("close-error").textContent = result.error || "退出失败，请重试。";
+        $("close-error").classList.remove("hidden");
+      }
+    };
+    $("close-cancel").onclick = () => dialog.close();
+    $("close-tray").onclick = async () => {
+      const result = await getApi().window_to_tray();
+      if (result.ok) {
+        if (rememberBox && rememberBox.checked) {
+          await applyCloseAction("tray", { persist: true });
+        }
+        dialog.close();
+      } else {
+        $("close-error").textContent = "无法创建托盘图标，窗口已保留。";
+        $("close-error").classList.remove("hidden");
+        $("close-cancel").focus();
+      }
+    };
+    if (!dialog.open) dialog.showModal();
+    $(tray ? "close-tray" : "close-cancel").focus();
+  }
+
   function dispatchBackendEvent(event, payload) {
-    if (event === "window_state_changed") {
+    if (event === "close_requested") {
+      showCloseDialog(payload);
+    } else if (event === "window_state_changed") {
       applyWindowState(payload);
     } else if (event === "hardware_ready") {
       applyHardwareReadyPayload(payload);
@@ -2424,6 +2494,7 @@
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if ($("close-dialog").open) return;
         closeAllPopovers();
         closeDeleteConfirmModal();
         closeFfmpegModal();
@@ -2435,6 +2506,14 @@
     $("theme-seg").querySelectorAll("[data-theme-val]").forEach((btn) => {
       btn.addEventListener("click", () => {
         applyTheme(btn.dataset.themeVal, { persist: true });
+      });
+    });
+
+    // 关闭按钮行为切换（持久化到 config.json）
+    $("close-action-seg").querySelectorAll("[data-close-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyCloseAction(btn.dataset.closeAction, { persist: true });
+        showToast("已更新关闭按钮行为", "success");
       });
     });
 
@@ -3009,6 +3088,7 @@
         Object.assign(state.options, init.preferences);
       }
       applyTheme(state.options.theme || "light", { persist: false });
+      applyCloseAction(state.options.close_action || "ask", { persist: false });
       applyWindowState(init.window_state || { frameless: true, maximized: false });
 
       renderHardware();

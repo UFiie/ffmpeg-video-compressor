@@ -7,7 +7,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Compressor v1.11 — 硬件加速视频精准压制</title>
+  <title>Video Compressor v1.12 — 硬件加速视频精准压制</title>
   <link rel="icon" type="image/png" href="app_icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -145,7 +145,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="modal-info-row">
             <span class="modal-info-label">当前版本</span>
             <span class="modal-info-val tabular">
-              <strong id="app-cur-version">v1.11</strong>
+              <strong id="app-cur-version">v1.12</strong>
               <span class="mini-pill mini-pill-hw" id="app-mode-pill">便携版</span>
             </span>
           </div>
@@ -227,7 +227,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="app-icon" aria-hidden="true">
             <img src="app_icon.png" alt="" class="app-icon-img" />
           </div>
-          <span class="app-name">Video Compressor <span class="tabular" id="app-title-version">v1.11</span></span>
+          <span class="app-name">Video Compressor <span class="tabular" id="app-title-version">v1.12</span></span>
         </div>
 
         <button
@@ -291,7 +291,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
         </div>
       </div>
 
-      <!-- 偏好设置悬浮气泡（仅含外观主题与全局输出目录） -->
+      <!-- 偏好设置悬浮气泡 -->
       <div class="popover" id="settings-popover" role="dialog" aria-label="偏好设置">
         <div class="popover-title">偏好设置</div>
 
@@ -300,6 +300,15 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="pill-seg" id="theme-seg">
             <button type="button" class="pill-seg-btn active" data-theme-val="light">冰蓝浅色</button>
             <button type="button" class="pill-seg-btn" data-theme-val="dark">深色磨砂</button>
+          </div>
+        </div>
+
+        <div class="pop-row pop-row-col">
+          <span class="pop-label">关闭按钮行为</span>
+          <div class="pill-seg pill-seg-full" id="close-action-seg">
+            <button type="button" class="pill-seg-btn active" data-close-action="ask">每次询问</button>
+            <button type="button" class="pill-seg-btn" data-close-action="tray">最小化到托盘</button>
+            <button type="button" class="pill-seg-btn" data-close-action="exit">退出软件</button>
           </div>
         </div>
 
@@ -344,7 +353,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="pop-item-left">
             <span class="pop-item-title">版本号</span>
             <span class="pop-item-val tabular" id="info-app-val">
-              <span id="info-app-ver">v1.11</span>
+              <span id="info-app-ver">v1.12</span>
               <span class="pop-tag" id="info-app-tag">便携版</span>
             </span>
           </div>
@@ -810,6 +819,28 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
     </div>
   </div>
 
+  <dialog id="close-dialog" aria-labelledby="close-title" aria-describedby="close-message">
+    <div class="modal-card modal-card-compact">
+      <div class="modal-header">
+        <h3 class="modal-title" id="close-title"></h3>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-delete-msg" id="close-message"></p>
+        <label class="close-remember-row" id="close-remember-wrap">
+          <input type="checkbox" id="close-remember" />
+          <span>记住本次选择，以后不再提示</span>
+        </label>
+        <p class="confirm-delete-msg hidden" id="close-error" role="alert">无法创建托盘图标，窗口已保留。</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="glass-btn" id="close-cancel">取消</button>
+        <div class="modal-footer-right">
+          <button type="button" class="glass-btn" id="close-exit">退出软件</button>
+          <button type="button" class="cta-blue-btn" id="close-tray" autofocus>最小化到托盘</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
   <script src="app.js"></script>
 </body>
 </html>

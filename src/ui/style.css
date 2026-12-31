@@ -444,6 +444,15 @@ body.is-native-frame .win-controls {
   color: #ffffff;
   box-shadow: 0 2px 8px rgba(29, 111, 255, 0.32);
 }
+.pill-seg-full {
+  display: flex;
+  width: 100%;
+}
+.pill-seg-full .pill-seg-btn {
+  flex: 1;
+  text-align: center;
+  white-space: nowrap;
+}
 
 .circle-icon-btn {
   position: relative;
@@ -1900,6 +1909,37 @@ body.is-native-frame .win-controls {
 }
 .modal-card-wide { width: min(560px, 94vw); }
 .modal-card-compact { width: min(440px, 94vw); }
+#close-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--text-primary);
+  box-shadow: var(--popover-shadow);
+}
+#close-dialog::backdrop {
+  background: var(--modal-backdrop);
+  backdrop-filter: blur(10px);
+}
+#close-dialog p { line-height: 1.75; }
+.close-remember-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  width: fit-content;
+}
+.close-remember-row input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent, #2563eb);
+  cursor: pointer;
+}
+#close-error { color: var(--danger, #ef4444); }
 
 .modal-header {
   padding: 14px 18px;

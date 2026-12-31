@@ -1,10 +1,10 @@
-# Video Compressor (v1.11)
+# Video Compressor (v1.12)
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
 
-![Video Compressor v1.11 主界面](docs/screenshot.png)
+![Video Compressor v1.12 主界面](docs/screenshot.png)
 
 ## 核心特性
 
@@ -19,7 +19,8 @@
   - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，无论是否缩放分辨率均默认走全硬件解码零拷贝直通，显著降低 CPU 占用并进一步提速。
   - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
   - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
-- **Liquid Glass 磨砂玻璃双主题桌面交互、无边框一体化顶栏与引擎自管理（v1.10 / v1.11 升级）**
+- **Liquid Glass 磨砂玻璃双主题桌面交互、无边框一体化顶栏与引擎自管理（v1.10 / v1.11 / v1.12 升级）**
+  - **系统托盘后台压制、关闭行为记忆与压缩率展示优化（v1.12 新增）**：支持 Windows 通知区域系统托盘（最小化到托盘后后台继续压制、单击图标恢复窗口、托盘右键支持打开主窗口与退出软件）；关闭确认弹窗新增「记住本次选择，以后不再提示」复选框（压制中退出仍保留风险预警防止误杀），并在「偏好设置」气泡中提供 `每次询问 / 最小化到托盘 / 退出软件` 三档切换；增加退出状态保护以防止退出过程中遗漏或新起 FFmpeg 子进程；左侧已完成任务卡片的压制后百分比统一改为对比原始体积（`节省 XX.X%` / `比原文件大 +X.X%`）。
   - **后台异步自检、版本/AVX-512 缓存与引擎健康诊断（v1.11 新增）**：将首次硬件自检移至后台异步执行并加入 SetupAPI 物理显卡厂商预过滤与统一原子配置存储；缓存 FFmpeg/FFprobe/备份版本及 AVX-512 实测结果实现二次启动零 FFmpeg 子进程；在 FFmpeg 引擎管理弹窗内新增按需 SHA-256 完整性校验、启动耗时诊断（区分终端防护目录扫描与 MotW）与单次显式解除标记；主程序自更新启用严格 SHA-256 校验，打包脚本自动产出出厂校验清单与 `.sha256` 文件。
   - **全新 Liquid Glass 视觉重构与无边框一体化顶栏（v1.10 升级）**：升级为冰蓝浅色（默认）/ 深色磨砂双主题界面，支持一键切换并持久化；将系统原生标题栏升级为 54px 无边框一体化顶栏，支持顶栏原生拖拽、双击最大化/还原（不遮挡 Windows 任务栏）、8 方向边缘缩放与 Win11 原生圆角（保留 `VC_NATIVE_FRAME=1` 回退开关）。
   - **输出文件智能命名与防覆盖保护（v1.10 新增）**：导出文件名自动采用 `源文件名_编码方式_YYYYMMDD_HHMM`（如 `video_hevc_20261231_1107.mp4`），同分钟内重名或并发冲突时自动递增 `(1)`、`(2)`，不再静默覆盖历史导出文件。
@@ -91,7 +92,7 @@ py tests/test_stage1.py [可选本地视频路径] [--target-mb 10]
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录（含内置 `_internal/ffmpeg_manifest.json` 出厂校验清单），并在 `dist/` 生成完整便携包 `VideoCompressor-v1.11-win64-portable.zip`、轻量更新包 `VideoCompressor-v1.11-win64-app.zip` 及对应的 `.sha256` 校验文件。
+打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录（含内置 `_internal/ffmpeg_manifest.json` 出厂校验清单），并在 `dist/` 生成完整便携包 `VideoCompressor-v1.12-win64-portable.zip`、轻量更新包 `VideoCompressor-v1.12-win64-app.zip` 及对应的 `.sha256` 校验文件。
 
 ## Windows 启动缓慢或硬件自检耗时过长
 
@@ -116,7 +117,7 @@ py build.py --zip
 - 请仅从官方仓库 [GitHub Releases](https://github.com/UFiie/ffmpeg-video-compressor/releases) 下载便携压缩包与对应的 `.sha256` 伴随文件。
 - 可在 PowerShell 中手动核验下载包 SHA-256：
   ```powershell
-  Get-FileHash .\VideoCompressor-v1.11-win64-portable.zip -Algorithm SHA256
+  Get-FileHash .\VideoCompressor-v1.12-win64-portable.zip -Algorithm SHA256
   ```
   将输出的哈希值与 Release 页面提供的 `.sha256` 文件或 GitHub Asset Digest 逐字比对。
 

@@ -21,6 +21,7 @@ from typing import Any
 
 import webview
 
+from src.api.tray import WindowTray
 from src.core import get_subprocess_kwargs, resolve_binary
 from src.core.affinity import (
     affinity_supported,
@@ -71,6 +72,7 @@ VIDEO_EXTENSIONS = {
 }
 
 VALID_CONCURRENCY_MODES = {"auto", "1", "2", "3"}
+VALID_CLOSE_ACTIONS = {"ask", "tray", "exit"}
 
 DEFAULT_PREFERENCES: dict[str, Any] = {
     "mode": "target_size",
@@ -90,6 +92,7 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "rate_control": "abr_1pass",
     "concurrency_mode": "auto",
     "theme": "light",
+    "close_action": "ask",
 }
 
 
@@ -101,6 +104,11 @@ def _normalize_theme(raw: Any) -> str:
 def _normalize_concurrency_mode(raw: Any) -> str:
     val = str(raw or "auto").strip().lower()
     return val if val in VALID_CONCURRENCY_MODES else "auto"
+
+
+def _normalize_close_action(raw: Any) -> str:
+    val = str(raw or "ask").strip().lower()
+    return val if val in VALID_CLOSE_ACTIONS else "ask"
 
 # 允许按单个视频独立覆盖的参数键（编码器 encoder 与输出目录 output_dir 始终保持全队共用）
 TASK_OPTION_KEYS: tuple[str, ...] = (
@@ -338,6 +346,9 @@ class AppBridge:
         self._tasks: list[QueueTask] = []
         self._runner = FFmpegRunner()
         self._queue_running = False
+        self._exiting = False
+        self._allow_close = False
+        self._tray = WindowTray()
         self._abort_requested = False
         self._running_task_ids: set[str] = set()
         self._reserved_output_paths: set[str] = set()
@@ -518,13 +529,71 @@ class AppBridge:
         except Exception as exc:
             return {"ok": False, "maximized": self._is_maximized, "error": str(exc)}
 
+    def _emit_close_dialog(self, error: str = "") -> dict[str, Any]:
+        close_action = _normalize_close_action(self._load_preferences().get("close_action"))
+        with self._lock:
+            running = self._queue_running
+        payload: dict[str, Any] = {
+            "running": running,
+            "tray": os.name == "nt",
+            "close_action": close_action,
+        }
+        if error:
+            payload["error"] = error
+        self._emit("close_requested", payload)
+        return {"ok": True}
+
     def window_close(self) -> dict[str, Any]:
         if self._window is None:
             return {"ok": False}
+        close_action = _normalize_close_action(self._load_preferences().get("close_action"))
+        if close_action == "tray" and os.name == "nt":
+            res = self.window_to_tray()
+            if res.get("ok"):
+                return res
+            return self._emit_close_dialog("无法创建托盘图标，窗口已保留。")
+        if close_action == "exit":
+            return self.window_exit(False)
+        return self._emit_close_dialog()
+
+    def _on_closing(self) -> bool:
+        # 原生关闭事件占用 UI 线程，先否决关闭，再异步通知前端。
+        if self._allow_close:
+            self._tray.dispose()
+            return True
+        if self._exiting:
+            return False
+        threading.Thread(target=self.window_close, daemon=True).start()
+        return False
+
+    def window_to_tray(self) -> dict[str, Any]:
+        def request_exit():
+            threading.Thread(target=self.window_exit, daemon=True).start()
+
+        def hide(form):
+            return not self._exiting and self._tray.hide(form, request_exit)
+
+        return {"ok": bool(self._run_on_native_ui(hide))}
+
+    def window_exit(self, confirmed: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if self._exiting or self._window is None:
+                return {"ok": False}
+            needs_warning = self._queue_running and confirmed is not True
+            if not needs_warning:
+                self._exiting = True
+        if needs_warning:
+            return self._emit_close_dialog()
         try:
+            self.abort_all()
+            self._allow_close = True
             self._window.destroy()
             return {"ok": True}
         except Exception as exc:
+            with self._lock:
+                self._allow_close = False
+                self._exiting = False
+                self._runner = FFmpegRunner()
             return {"ok": False, "error": str(exc)}
 
     def window_start_drag(self) -> dict[str, Any]:
@@ -695,6 +764,7 @@ class AppBridge:
         prefs["rate_control"] = normalize_rate_control(prefs.get("rate_control"))
         prefs["theme"] = _normalize_theme(prefs.get("theme"))
         prefs["concurrency_mode"] = _normalize_concurrency_mode(prefs.get("concurrency_mode"))
+        prefs["close_action"] = _normalize_close_action(prefs.get("close_action"))
         return prefs
 
     def save_preferences(self, prefs: dict[str, Any]) -> dict[str, Any]:
@@ -709,6 +779,8 @@ class AppBridge:
                         merged[key] = _normalize_concurrency_mode(prefs[key])
                     elif key == "theme":
                         merged[key] = _normalize_theme(prefs[key])
+                    elif key == "close_action":
+                        merged[key] = _normalize_close_action(prefs[key])
                     elif key == "cpu_affinity":
                         merged[key] = normalize_cpu_affinity(prefs[key], available_cpus)
                     elif key == "encoding_preset":
@@ -722,6 +794,7 @@ class AppBridge:
             merged["rate_control"] = normalize_rate_control(merged.get("rate_control"))
             merged["theme"] = _normalize_theme(merged.get("theme"))
             merged["concurrency_mode"] = _normalize_concurrency_mode(merged.get("concurrency_mode"))
+            merged["close_action"] = _normalize_close_action(merged.get("close_action"))
             saved_sec.clear()
             saved_sec.update(merged)
             return dict(merged)
@@ -740,6 +813,12 @@ class AppBridge:
         normalized = _normalize_concurrency_mode(mode)
         self.save_preferences({"concurrency_mode": normalized})
         return {"ok": True, "concurrency_mode": normalized}
+
+    def save_close_action(self, action: str) -> dict[str, Any]:
+        """单独持久化关闭按钮行为偏好（ask / tray / exit）。"""
+        normalized = _normalize_close_action(action)
+        self.save_preferences({"close_action": normalized})
+        return {"ok": True, "close_action": normalized}
 
     def reset_preferences(self) -> dict[str, Any]:
         """将全局偏好恢复为默认值（保留硬件探测缓存，不影响队列中的任务）。"""
@@ -1006,9 +1085,10 @@ class AppBridge:
                     "error": "正在检测本机硬件编码能力，请等待完成后再重启更新。",
                 }
 
-        res = launch_staged_update(parent_pid=os.getpid())
-        if not res.get("ok"):
-            return res
+            res = launch_staged_update(parent_pid=os.getpid())
+            if not res.get("ok"):
+                return res
+            self._exiting = True
 
         def _shutdown_soon() -> None:
             import time as _time
@@ -1021,6 +1101,7 @@ class AppBridge:
             win = self._window
             if win is not None:
                 try:
+                    self._allow_close = True
                     win.destroy()
                 except Exception:
                     pass
@@ -1690,6 +1771,8 @@ class AppBridge:
     ) -> dict[str, Any]:
         """启动后台队列压制（支持自动/手动并发与异常降级）。"""
         with self._lock:
+            if self._exiting:
+                return {"ok": False, "error": "软件正在退出。"}
             if self._hardware_probing:
                 return {"ok": False, "error": "正在检测本机硬件编码能力，请等待自检完成后再开始压制。"}
             if self._updating_ffmpeg:
@@ -2059,5 +2142,5 @@ class AppBridge:
             probe_cancel.cancel()
         self._updater.cancel()
         self._app_updater.cancel()
-        stopped_count = self._runner.cancel_all()
+        stopped_count = self._runner.cancel_all(shutdown=self._exiting)
         return {"ok": True, "cancelled_running": stopped_count > 0, "stopped_count": stopped_count}
