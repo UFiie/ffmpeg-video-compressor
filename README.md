@@ -4,7 +4,7 @@
 
 一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
 
-![Video Compressor v1.9 主界面](docs/screenshot.png)
+![Video Compressor v1.10 主界面](docs/screenshot.png)
 
 ## 核心特性
 
