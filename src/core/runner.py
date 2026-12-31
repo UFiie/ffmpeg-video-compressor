@@ -396,6 +396,12 @@ class FFmpegRunner:
             stderr_thread.join(timeout=2.0)
         finally:
             affinity_stop.set()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
             with self._lock:
                 cancelled = task_id in self._cancelled_ids
                 self._processes.pop(task_id, None)

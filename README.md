@@ -1,10 +1,10 @@
-# Video Compressor (v1.8)
+# Video Compressor (v1.9)
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
 
-![Video Compressor v1.8 主界面](docs/screenshot.png)
+![Video Compressor v1.9 主界面](docs/screenshot.png)
 
 ## 核心特性
 
@@ -19,7 +19,10 @@
   - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，无论是否缩放分辨率均默认走全硬件解码零拷贝直通，显著降低 CPU 占用并进一步提速。
   - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
   - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
-- **现代暗色桌面交互、自适应多任务并发与引擎自管理（v1.8 升级）**
+- **现代暗色桌面交互、自适应多任务并发与引擎自管理（v1.9 升级）**
+  - **全新应用图标与顶部 GitHub 快捷入口（v1.9 新增）**：采用全新透明底多尺寸图标（覆盖 `.exe` / 任务栏 / 窗口标题栏 / 界面 Logo）；移除底部 GitHub 链接整行，在左上角版本号右侧新增与界面配色统一的 GitHub 描边按钮，点击直接用浏览器打开仓库首页。
+  - **目标体积模式「压制速度 / 画质精细度」滑块优化（v1.9 升级）**：将容易误解的五档下拉框改为五档滑块条，文案调整为直观的「极速 · 画质较糙 / 偏快 · 略降画质 / 均衡 · 推荐 / 精细 · 耗时较长 / 极致 · 耗时最长」，并实时提示对画质与耗时的影响。
+  - **CPU 2-pass 与自定义命令增强（v1.9 修复/升级）**：支持自定义微调 2-pass 两行 FFmpeg 命令并同步预览双行命令；修复 `-x264-params` / `-x265-params` 参数分隔符为冒号 `:`；优化 2-pass 第一遍进度 ETA 显示与子进程管道关闭清理。
   - **压制体积膨胀防护与一键清理（v1.8 新增）**：压制进行中实时比对已生成体积并高亮超原体积状态；完成后若输出反而大于原视频，自动弹出警告、高亮膨胀比例，并支持经轻量确认一键将膨胀输出文件移入 Windows 回收站（严格保护原视频）。
   - **CPU 软编精细化控制（AVX-512 & CPU 亲和性）**：使用 CPU 软件编码时支持 AVX-512 指令集开关、逻辑 CPU 亲和性绑定（支持混合架构 P/E 核一键选择与 `libx265` 掩码持续约束），并修复 AVX-512 复选框默认状态判断。
   - **应用内 FFmpeg 手动检查更新与一键回滚（v1.7 新增）**：启动不自动联网；点击顶部 FFmpeg 版本徽章可手动查询 gyan.dev 最新正式版，流式下载并校验 SHA-256 与 `-version` 预检后安全替换，自动备份旧版至 `bin/backup/` 并重测硬件，兼容异常可一键秒级回滚。
@@ -83,7 +86,7 @@ py test_stage1.py [可选本地视频路径] [--target-mb 10]
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.8-win64-portable.zip`。
+打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.9-win64-portable.zip`。
 
 ## 开源协议 (License)
 

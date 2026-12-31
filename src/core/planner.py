@@ -21,14 +21,14 @@ SMART_COPY_AUDIO_CODECS = {"aac", "opus"}
 SMART_COPY_MAX_KBPS = 256.0
 DEFAULT_TRANSCODE_AUDIO_KBPS = 192.0
 
-# 编码预设 / 压缩效率：目标体积固定时，预设只影响同体积下的画质与耗时
+# 压制速度 / 画质精细度：目标体积固定时，仅影响同体积下的画质与耗时
 ENCODING_PRESETS: tuple[str, ...] = ("ultrafast", "fast", "balanced", "slow", "slower")
 ENCODING_PRESET_LABELS: dict[str, str] = {
-    "ultrafast": "最快",
+    "ultrafast": "极速",
     "fast": "偏快",
-    "balanced": "均衡",
-    "slow": "高压缩率",
-    "slower": "极致压缩率",
+    "balanced": "均衡推荐",
+    "slow": "精细",
+    "slower": "极致",
 }
 # 各硬件阵营的预设映射（balanced 保持各阵营原有默认值）
 _VENDOR_PRESET_MAP: dict[str, dict[str, str]] = {
@@ -285,7 +285,7 @@ def _build_video_args(
     """生成 NVENC / AMF / QSV / CPU 四个阵营的视频编码参数。"""
     extra_bf = list(av1_bframe_args) if av1_bframe_args else []
     preset = resolve_vendor_preset(vendor, encoding_preset)
-    # CPU 软编的编码器专属参数：AVX-512 汇编优化 + CBR 的 nal-hrd 约束合并为单个参数
+    # CPU 软编的编码器专属参数：AVX-512 汇编优化 + CBR 的 nal-hrd 约束合并为单个参数（x264/x265 均以冒号分隔）
     cpu_param_args: list[str] = []
     if vendor == "cpu" and encoder in ("libx264", "libx265"):
         params: list[str] = []
@@ -296,7 +296,7 @@ def _build_video_args(
             params.append("nal-hrd=cbr" if encoder == "libx264" else "hrd=1")
         if params:
             flag = "-x264-params" if encoder == "libx264" else "-x265-params"
-            cpu_param_args = [flag, ",".join(params)]
+            cpu_param_args = [flag, ":".join(params)]
 
     if mode == "target_size":
         assert target_video_kbps is not None
@@ -721,7 +721,10 @@ def build_encode_plan(
                 avx512_enabled=avx512_enabled,
             )
 
-    preview = subprocess.list2cmdline(cmd) if cmd else ""
+    if first_pass_cmd and cmd:
+        preview = f"{subprocess.list2cmdline(first_pass_cmd)}\n{subprocess.list2cmdline(cmd)}"
+    else:
+        preview = subprocess.list2cmdline(cmd) if cmd else ""
 
     return EncodePlan(
         input_path=media.path,

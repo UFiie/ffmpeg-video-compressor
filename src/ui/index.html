@@ -7,7 +7,8 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Compressor v1.8 — 硬件加速视频精准压制</title>
+  <title>Video Compressor v1.9 — 硬件加速视频精准压制</title>
+  <link rel="icon" type="image/png" href="app_icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -82,6 +83,71 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
     </div>
   </div>
 
+  <!-- 应用版本与自动更新弹窗 -->
+  <div id="app-update-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="app-update-modal-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 class="modal-title" id="app-update-modal-title">应用版本与更新</h3>
+        <button type="button" class="icon-btn" id="btn-close-app-update-modal" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="ffmpeg-info-grid">
+          <div class="ffmpeg-info-row">
+            <span class="ffmpeg-info-label">当前版本</span>
+            <span class="ffmpeg-info-val">
+              <strong id="app-cur-version">v1.9</strong>
+              <span class="mini-pill mini-pill-hw" id="app-mode-pill">便携版</span>
+            </span>
+          </div>
+          <div class="ffmpeg-info-row">
+            <span class="ffmpeg-info-label">最新版本</span>
+            <span class="ffmpeg-info-val" id="app-latest-version">未检查（纯手动触发）</span>
+          </div>
+          <div class="ffmpeg-info-row hidden" id="app-asset-row">
+            <span class="ffmpeg-info-label">更新包</span>
+            <span class="ffmpeg-info-val">
+              <span class="ffmpeg-info-path" id="app-asset-info" title="">--</span>
+              <span class="mini-pill mini-pill-hw hidden" id="app-pkg-pill">轻量包</span>
+            </span>
+          </div>
+        </div>
+
+        <div id="app-release-notes-wrap" class="app-notes-wrap hidden">
+          <div class="app-notes-title">更新日志</div>
+          <div id="app-release-notes" class="app-notes-box"></div>
+        </div>
+
+        <div id="app-status-banner" class="ff-status-banner hidden"></div>
+
+        <div id="app-progress-box" class="ff-progress-box hidden">
+          <div class="progress-track">
+            <div class="progress-fill" id="app-progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="progress-stats">
+            <span id="app-progress-msg">准备中...</span>
+            <span id="app-progress-pct">0%</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <div class="modal-footer-left">
+          <button type="button" id="btn-app-open-page" class="btn btn-ghost btn-sm">浏览器下载页</button>
+        </div>
+        <div class="modal-footer-right">
+          <button type="button" id="btn-app-check" class="btn btn-secondary btn-sm">检查更新</button>
+          <button type="button" id="btn-app-download" class="btn btn-primary btn-sm hidden">下载更新</button>
+          <button type="button" id="btn-app-cancel" class="btn btn-danger btn-sm hidden">取消下载</button>
+          <button type="button" id="btn-app-later" class="btn btn-ghost btn-sm hidden">稍后更新</button>
+          <button type="button" id="btn-app-restart" class="btn btn-success btn-sm hidden">立即重启并更新</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 删除膨胀输出文件轻量确认弹窗 -->
   <div id="confirm-delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-delete-title">
     <div class="modal-card modal-card-compact">
@@ -110,13 +176,30 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
     <header class="topbar">
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="5" width="14" height="14" rx="2.5" />
-            <path d="m17 10 4-2.5v9L17 14" stroke-linejoin="round" />
-          </svg>
+          <img src="app_icon.png" alt="" class="brand-logo-img" />
         </div>
         <div>
-          <div class="brand-name">Video Compressor <span class="meta-chip meta-chip-subtle">v1.8</span></div>
+          <div class="brand-name">
+            <span>Video Compressor</span>
+            <button type="button" class="meta-chip meta-chip-btn" id="btn-app-update-modal" title="检查应用版本更新">v1.9</button>
+            <button
+              type="button"
+              id="github-link"
+              class="github-btn"
+              title="在浏览器中打开 GitHub 仓库：https://github.com/UFiie/ffmpeg-video-compressor"
+              aria-label="在浏览器中打开 GitHub 仓库"
+            >
+              <svg class="github-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+              </svg>
+              <span>GitHub</span>
+              <svg class="github-btn-ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                <path d="M15 3h6v6" />
+                <path d="M10 14 21 3" />
+              </svg>
+            </button>
+          </div>
           <div class="brand-meta">
             <span class="meta-chip" id="hostname-badge">检测主机中...</span>
             <span class="meta-chip meta-chip-subtle" id="probe-time-badge">--</span>
@@ -260,17 +343,25 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
             <div class="field-group">
               <div class="field-label-row">
-                <label class="field-label" for="encoding-preset-select">编码预设 / 压缩效率</label>
-                <span class="quality-badge" id="encoding-preset-badge">均衡</span>
+                <label class="field-label" for="encoding-preset-range">压制速度 / 画质精细度</label>
+                <span class="quality-badge" id="encoding-preset-badge">均衡 · 推荐</span>
               </div>
-              <select id="encoding-preset-select" class="select-input">
-                <option value="ultrafast">最快（压缩率最低）</option>
-                <option value="fast">偏快</option>
-                <option value="balanced" selected>均衡（推荐）</option>
-                <option value="slow">高压缩率</option>
-                <option value="slower">极致压缩率</option>
-              </select>
-              <div class="calc-hint" id="encoding-preset-hint">目标体积固定，预设越高同体积画质越好、耗时越长</div>
+              <input
+                type="range"
+                id="encoding-preset-range"
+                class="range-input"
+                min="0"
+                max="4"
+                step="1"
+                value="2"
+                aria-valuetext="均衡 · 推荐"
+              />
+              <div class="range-scale">
+                <span>极速 / 画质糙</span>
+                <span>均衡推荐</span>
+                <span>极致 / 耗时久</span>
+              </div>
+              <div class="calc-hint" id="encoding-preset-hint">体积已固定，速度与画质最均衡（日常推荐）</div>
             </div>
 
             <div class="field-group hidden" id="rate-control-wrap">
@@ -530,18 +621,6 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
         </div>
       </div>
     </footer>
-
-    <!-- 低调的项目开源地址 -->
-    <div class="app-footer">
-      <a
-        href="https://github.com/UFiie/ffmpeg-video-compressor"
-        id="github-link"
-        class="app-footer-link"
-        target="_blank"
-        rel="noopener noreferrer"
-        title="项目开源地址：https://github.com/UFiie/ffmpeg-video-compressor"
-      >GitHub · UFiie/ffmpeg-video-compressor</a>
-    </div>
   </div>
 
   <script src="app.js"></script>

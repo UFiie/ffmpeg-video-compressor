@@ -27,6 +27,13 @@ from src.core.affinity import (
     get_logical_cpus,
     normalize_cpu_affinity,
 )
+from src.core.app_updater import (
+    AppUpdater,
+    check_app_update,
+    consume_startup_update_notice,
+    get_app_info,
+    launch_staged_update,
+)
 from src.core.hardware import detect_hardware, get_config_path
 from src.core.planner import (
     ENCODING_PRESETS,
@@ -257,7 +264,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
 
 
 def _parse_custom_command(raw_cmd: str) -> list[str]:
-    """解析用户手动微调后的 FFmpeg 命令行（兼容 Windows 引号路径）。"""
+    """解析单行 FFmpeg 命令（兼容 Windows 引号路径）。"""
     tokens = shlex.split(raw_cmd.strip(), posix=False)
     cleaned: list[str] = []
     for tok in tokens:
@@ -272,6 +279,22 @@ def _parse_custom_command(raw_cmd: str) -> list[str]:
     if exe_lower in ("ffmpeg", "ffmpeg.exe"):
         cleaned[0] = resolve_binary("ffmpeg")
     return cleaned
+
+
+def _parse_custom_commands(raw_cmd: str) -> tuple[list[str] | None, list[str]]:
+    """解析用户手动微调后的 FFmpeg 命令（支持单行命令或 2-pass 两行命令）。"""
+    lines = [
+        line.strip()
+        for line in raw_cmd.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if not lines:
+        raise ValueError("自定义 FFmpeg 命令为空。")
+    if len(lines) == 1:
+        return None, _parse_custom_command(lines[0])
+    if len(lines) == 2:
+        return _parse_custom_command(lines[0]), _parse_custom_command(lines[1])
+    raise ValueError("自定义命令最多支持 2 行（2-pass 第一遍与第二遍）。")
 
 
 class AppBridge:
@@ -293,6 +316,10 @@ class AppBridge:
         self._updater = FFmpegUpdater()
         self._updating_ffmpeg = False
         self._update_thread: threading.Thread | None = None
+        self._app_updater = AppUpdater()
+        self._updating_app = False
+        self._app_update_thread: threading.Thread | None = None
+        self._startup_update_notice: dict[str, Any] | None = consume_startup_update_notice()
 
     def attach_window(self, window: Any) -> None:
         self._window = window
@@ -396,15 +423,102 @@ class AppBridge:
         with self._lock:
             tasks_snapshot = [t.to_dict() for t in self._tasks]
             running = self._queue_running
+            update_notice = self._startup_update_notice
+            self._startup_update_notice = None
 
         return {
             "hostname": socket.gethostname(),
             "hardware": hw,
             "ffmpeg_info": get_ffmpeg_info(),
+            "app_info": get_app_info(),
+            "update_notice": update_notice,
             "preferences": prefs,
             "tasks": tasks_snapshot,
             "queue_running": running,
         }
+
+    def get_app_info(self) -> dict[str, Any]:
+        """读取当前应用版本、运行态及待重启更新状态（纯本地，不联网）。"""
+        return get_app_info()
+
+    def check_app_update(self, force: bool = False) -> dict[str, Any]:
+        """手动联网查询 GitHub Releases 最新正式版。"""
+        return check_app_update(force=bool(force))
+
+    def start_app_update(self, release_info: dict[str, Any] | None = None) -> dict[str, Any]:
+        """后台流式下载、校验并解压新版本至暂存目录（完成后不自动重启，等待用户确认）。"""
+        with self._lock:
+            if self._updating_app:
+                return {"ok": False, "error": "应用更新正在下载或准备中，请稍候。"}
+            self._updating_app = True
+
+        def _worker() -> None:
+            try:
+                res = self._app_updater.prepare_update(
+                    release_info=release_info,
+                    on_progress=lambda p: self._emit("app_update_progress", p),
+                )
+                payload = {
+                    **res,
+                    "app_info": get_app_info(),
+                }
+                self._emit("app_update_finished", payload)
+            finally:
+                with self._lock:
+                    self._updating_app = False
+
+        self._app_update_thread = threading.Thread(target=_worker, daemon=True)
+        self._app_update_thread.start()
+        return {"ok": True}
+
+    def cancel_app_update(self) -> dict[str, Any]:
+        """取消正在进行的应用更新下载。"""
+        self._app_updater.cancel()
+        return {"ok": True}
+
+    def apply_app_update(self) -> dict[str, Any]:
+        """在用户手动确认重启后，启动外部替换脚本并安全退出主程序。"""
+        with self._lock:
+            if self._queue_running:
+                return {
+                    "ok": False,
+                    "error": "当前有视频正在压制，请等待完成或手动取消后再重启更新。",
+                }
+            if self._updating_ffmpeg:
+                return {
+                    "ok": False,
+                    "error": "FFmpeg 正在更新中，请等待完成后再重启更新。",
+                }
+            if self._updating_app:
+                return {
+                    "ok": False,
+                    "error": "应用更新包正在准备中，请稍候。",
+                }
+
+        res = launch_staged_update(parent_pid=os.getpid())
+        if not res.get("ok"):
+            return res
+
+        def _shutdown_soon() -> None:
+            import time as _time
+
+            _time.sleep(0.2)
+            try:
+                self.abort_all()
+            except Exception:
+                pass
+            win = self._window
+            if win is not None:
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+            # 若 GUI 事件循环未能及时结束，兜底强制退出以释放所有 DLL 文件锁
+            _time.sleep(1.5)
+            os._exit(0)
+
+        threading.Thread(target=_shutdown_soon, daemon=True).start()
+        return res
 
     def get_ffmpeg_info(self) -> dict[str, Any]:
         """读取当前本机 FFmpeg 版本与备份信息（不联网）。"""
@@ -1028,9 +1142,10 @@ class AppBridge:
                 )
 
                 fallback_cmd: list[str] | None = None
+                custom_first_pass: list[str] | None = None
                 if use_custom:
                     try:
-                        cmd = _parse_custom_command(custom_command)
+                        custom_first_pass, cmd = _parse_custom_commands(custom_command)
                         output_path = cmd[-1]
                         custom_used = True
                     except ValueError as exc:
@@ -1126,7 +1241,7 @@ class AppBridge:
                     on_fallback=_on_fallback,
                     task_id=task.id,
                     cpu_affinity=[] if use_custom else plan.affinity_cpus,
-                    first_pass_command=None if use_custom else (plan.first_pass_command or None),
+                    first_pass_command=custom_first_pass if use_custom else (plan.first_pass_command or None),
                 )
 
                 if result.affinity_error:
