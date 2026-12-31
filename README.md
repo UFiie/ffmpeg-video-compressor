@@ -64,7 +64,7 @@ video-compressor/
 │   │   └── updater.py      # 应用内 FFmpeg 手动检查更新、SHA-256 校验与一键回滚
 │   └── ui/                 # 纯 HTML5 / CSS3 / Vanilla JS 暗色极简前端（零 CDN 依赖）
 ├── build.py                # PyInstaller --onedir --noconsole 绿色便携版一键打包脚本
-├── test_stage1.py          # 核心后端命令行端到端验证脚本
+├── tests/                  # 自动化单元测试与命令行端到端验证脚本
 └── requirements.txt
 ```
 
@@ -80,9 +80,10 @@ py -m pip install -r requirements.txt
 py -m src.main
 ```
 
-### 2. 命令行端到端自测
+### 2. 自动化测试与命令行端到端自测
 ```powershell
-py test_stage1.py [可选本地视频路径] [--target-mb 10]
+py -m unittest discover -s tests -v
+py tests/test_stage1.py [可选本地视频路径] [--target-mb 10]
 ```
 
 ### 3. 打包 Windows 绿色便携版
