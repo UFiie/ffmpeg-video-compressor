@@ -12,6 +12,7 @@ import shlex
 import socket
 import subprocess
 import threading
+import time
 import uuid
 import webbrowser
 from dataclasses import dataclass, field
@@ -34,7 +35,20 @@ from src.core.app_updater import (
     get_app_info,
     launch_staged_update,
 )
-from src.core.hardware import detect_hardware, get_config_path
+from src.core.config_store import load_config, update_config_section
+from src.core.ffmpeg_health import (
+    diagnose_ffmpeg_startup,
+    get_managed_motw_summary,
+    unblock_managed_ffmpeg,
+    verify_managed_ffmpeg_integrity,
+)
+from src.core.hardware import (
+    ProbeCancellation,
+    ProbeCancelledError,
+    detect_hardware,
+    get_hardware_cache_or_skeleton,
+    invalidate_hardware_cache,
+)
 from src.core.planner import (
     ENCODING_PRESETS,
     EncodeOptions,
@@ -44,7 +58,12 @@ from src.core.planner import (
 )
 from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
 from src.core.runner import FFmpegRunner, ProgressInfo
-from src.core.updater import FFmpegUpdater, check_ffmpeg_update, get_ffmpeg_info
+from src.core.updater import (
+    FFmpegUpdater,
+    check_ffmpeg_update,
+    get_ffmpeg_info,
+    invalidate_ffmpeg_version_cache,
+)
 
 VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv",
@@ -305,7 +324,8 @@ def _parse_custom_commands(raw_cmd: str) -> tuple[list[str] | None, list[str]]:
 class AppBridge:
     """暴露给 PyWebView 前端的 Python API。内部状态均使用下划线前缀避免被反射暴露。"""
 
-    def __init__(self) -> None:
+    def __init__(self, app_start_perf: float | None = None) -> None:
+        self._app_start_perf: float = app_start_perf if app_start_perf is not None else time.perf_counter()
         self._window: Any = None
         self._frameless: bool = False
         self._min_size: tuple[int, int] = (960, 620)
@@ -325,6 +345,13 @@ class AppBridge:
         self._degraded_to_single: bool = False
         self._worker_thread: threading.Thread | None = None
         self._hardware_info: dict[str, Any] | None = None
+        self._hardware_probing: bool = False
+        self._probe_thread: threading.Thread | None = None
+        self._probe_cancellation: ProbeCancellation | None = None
+        self._probe_generation: int = 0
+        self._ffmpeg_info_cache: dict[str, Any] | None = None
+        self._startup_metrics: dict[str, Any] = {}
+        self._last_diag_warm_ms: float | None = None
         self._updater = FFmpegUpdater()
         self._updating_ffmpeg = False
         self._update_thread: threading.Thread | None = None
@@ -657,51 +684,49 @@ class AppBridge:
                 pass
 
     def _load_preferences(self) -> dict[str, Any]:
-        cfg_path = get_config_path()
         prefs = dict(DEFAULT_PREFERENCES)
-        if cfg_path.is_file():
-            try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8"))
-                saved = data.get("preferences")
-                if isinstance(saved, dict):
-                    prefs.update(saved)
-            except (OSError, json.JSONDecodeError):
-                pass
+        data = load_config()
+        saved = data.get("preferences")
+        if isinstance(saved, dict):
+            prefs.update(saved)
         available_cpus, _ = get_logical_cpus()
         prefs["cpu_affinity"] = normalize_cpu_affinity(prefs.get("cpu_affinity"), available_cpus)
         prefs["encoding_preset"] = normalize_encoding_preset(prefs.get("encoding_preset"))
         prefs["rate_control"] = normalize_rate_control(prefs.get("rate_control"))
         prefs["theme"] = _normalize_theme(prefs.get("theme"))
+        prefs["concurrency_mode"] = _normalize_concurrency_mode(prefs.get("concurrency_mode"))
         return prefs
 
     def save_preferences(self, prefs: dict[str, Any]) -> dict[str, Any]:
-        cfg_path = get_config_path()
-        data: dict[str, Any] = {}
-        if cfg_path.is_file():
-            try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                data = {}
+        available_cpus, _ = get_logical_cpus()
 
-        merged = self._load_preferences()
-        for key in DEFAULT_PREFERENCES:
-            if key in prefs:
-                if key == "concurrency_mode":
-                    merged[key] = _normalize_concurrency_mode(prefs[key])
-                elif key == "theme":
-                    merged[key] = _normalize_theme(prefs[key])
-                elif key == "cpu_affinity":
-                    available_cpus, _ = get_logical_cpus()
-                    merged[key] = normalize_cpu_affinity(prefs[key], available_cpus)
-                elif key == "encoding_preset":
-                    merged[key] = normalize_encoding_preset(prefs[key])
-                elif key == "rate_control":
-                    merged[key] = normalize_rate_control(prefs[key])
-                else:
-                    merged[key] = prefs[key]
-        data["preferences"] = merged
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        def _merge(saved_sec: dict[str, Any]) -> dict[str, Any]:
+            merged = dict(DEFAULT_PREFERENCES)
+            merged.update(saved_sec)
+            for key in DEFAULT_PREFERENCES:
+                if key in prefs:
+                    if key == "concurrency_mode":
+                        merged[key] = _normalize_concurrency_mode(prefs[key])
+                    elif key == "theme":
+                        merged[key] = _normalize_theme(prefs[key])
+                    elif key == "cpu_affinity":
+                        merged[key] = normalize_cpu_affinity(prefs[key], available_cpus)
+                    elif key == "encoding_preset":
+                        merged[key] = normalize_encoding_preset(prefs[key])
+                    elif key == "rate_control":
+                        merged[key] = normalize_rate_control(prefs[key])
+                    else:
+                        merged[key] = prefs[key]
+            merged["cpu_affinity"] = normalize_cpu_affinity(merged.get("cpu_affinity"), available_cpus)
+            merged["encoding_preset"] = normalize_encoding_preset(merged.get("encoding_preset"))
+            merged["rate_control"] = normalize_rate_control(merged.get("rate_control"))
+            merged["theme"] = _normalize_theme(merged.get("theme"))
+            merged["concurrency_mode"] = _normalize_concurrency_mode(merged.get("concurrency_mode"))
+            saved_sec.clear()
+            saved_sec.update(merged)
+            return dict(merged)
+
+        merged = update_config_section("preferences", _merge)
         return {"ok": True, "preferences": merged}
 
     def save_theme(self, theme: str) -> dict[str, Any]:
@@ -718,51 +743,205 @@ class AppBridge:
 
     def reset_preferences(self) -> dict[str, Any]:
         """将全局偏好恢复为默认值（保留硬件探测缓存，不影响队列中的任务）。"""
-        cfg_path = get_config_path()
-        data: dict[str, Any] = {}
-        if cfg_path.is_file():
-            try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                data = {}
-        prefs = dict(DEFAULT_PREFERENCES)
-        prefs["encoding_preset"] = normalize_encoding_preset(prefs["encoding_preset"])
-        prefs["encoder"] = (self._hardware_info or {}).get("recommended_encoder", "libx265")
-        data["preferences"] = prefs
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        rec_encoder = (self._hardware_info or {}).get("recommended_encoder", "libx265")
+
+        def _reset(saved_sec: dict[str, Any]) -> None:
+            prefs = dict(DEFAULT_PREFERENCES)
+            prefs["encoding_preset"] = normalize_encoding_preset(prefs["encoding_preset"])
+            prefs["encoder"] = rec_encoder
+            saved_sec.clear()
+            saved_sec.update(prefs)
+
+        update_config_section("preferences", _reset)
         return {
             "ok": True,
             "preferences": self._load_preferences(),
             "encoding_presets": list(ENCODING_PRESETS),
         }
 
+    def _start_background_startup_probes(self, *, probe_hw: bool, probe_ffmpeg: bool) -> None:
+        """在后台单实例执行未命中的 FFmpeg 版本读取与完整硬件自检，并通过事件通道回推前端。"""
+        with self._lock:
+            if probe_hw and self._hardware_probing:
+                probe_hw = False
+            if not probe_hw and not probe_ffmpeg:
+                return
+            cancellation: ProbeCancellation | None = None
+            gen = self._probe_generation
+            if probe_hw:
+                self._hardware_probing = True
+                self._probe_generation += 1
+                gen = self._probe_generation
+                cancellation = ProbeCancellation()
+                self._probe_cancellation = cancellation
+
+        def _worker() -> None:
+            try:
+                if probe_ffmpeg:
+                    t_ff0 = time.perf_counter()
+                    ff_full = get_ffmpeg_info(use_cache=True, allow_probe=True)
+                    ff_total_ms = round((time.perf_counter() - t_ff0) * 1000, 1)
+                    with self._lock:
+                        self._ffmpeg_info_cache = ff_full
+                        self._startup_metrics["ffmpeg_version_ms"] = float(ff_full.get("ffmpeg_probe_ms") or 0.0)
+                        self._startup_metrics["ffprobe_version_ms"] = float(ff_full.get("ffprobe_probe_ms") or 0.0)
+                        self._startup_metrics["ffmpeg_info_total_ms"] = ff_total_ms
+                        metrics_snap = dict(self._startup_metrics)
+                    self._emit(
+                        "ffmpeg_info_ready",
+                        {
+                            "ok": bool(ff_full.get("available")),
+                            "ffmpeg_info": ff_full,
+                            "startup_metrics": metrics_snap,
+                        },
+                    )
+
+                if probe_hw:
+                    try:
+                        hw_full = detect_hardware(force=False, cancellation=cancellation)
+                    except ProbeCancelledError:
+                        return
+                    except Exception as exc:
+                        err_msg = str(exc) or "硬件自检发生未知异常"
+                        with self._lock:
+                            fallback_hw = dict(self._hardware_info or {})
+                            fallback_hw["probing"] = False
+                            fallback_hw["probe_error"] = err_msg
+                            if not fallback_hw.get("available_encoders"):
+                                fallback_hw["available_encoders"] = ["libx265", "libx264"]
+                                fallback_hw["recommended_encoder"] = "libx265"
+                            self._hardware_info = fallback_hw
+                            self._hardware_probing = False
+                            if self._probe_cancellation is cancellation:
+                                self._probe_cancellation = None
+                            metrics_snap = dict(self._startup_metrics)
+                        self._emit(
+                            "hardware_ready",
+                            {
+                                "ok": False,
+                                "hardware": fallback_hw,
+                                "error": err_msg,
+                                "generation": gen,
+                                "startup_metrics": metrics_snap,
+                            },
+                        )
+                        return
+
+                    with self._lock:
+                        self._hardware_info = hw_full
+                        self._hardware_probing = False
+                        if self._probe_cancellation is cancellation:
+                            self._probe_cancellation = None
+                        self._startup_metrics["hw_probe_timings"] = dict(hw_full.get("probe_timings") or {})
+                        self._startup_metrics["hw_probe_duration_sec"] = hw_full.get("probe_duration_sec")
+                        metrics_snap = dict(self._startup_metrics)
+
+                    self._emit(
+                        "hardware_ready",
+                        {
+                            "ok": True,
+                            "hardware": hw_full,
+                            "generation": gen,
+                            "startup_metrics": metrics_snap,
+                        },
+                    )
+            finally:
+                if probe_hw:
+                    with self._lock:
+                        if self._probe_cancellation is cancellation:
+                            self._hardware_probing = False
+                            self._probe_cancellation = None
+
+        th = threading.Thread(target=_worker, name="vc-startup-probe", daemon=True)
+        with self._lock:
+            self._probe_thread = th
+        th.start()
+
     def init_state(self) -> dict[str, Any]:
-        """前端启动初始化：读取硬件缓存（无缓存时自动探测）、偏好与当前队列。"""
-        hw = detect_hardware(force=False)
-        self._hardware_info = hw
+        """前端启动初始化：零子进程读取硬件/版本缓存与偏好；缓存未命中时立即返回骨架并在后台探测。"""
+        t_init0 = time.perf_counter()
+        hw, hw_needs_probe, hw_cache_read_ms = get_hardware_cache_or_skeleton()
+        ff_info = get_ffmpeg_info(use_cache=True, allow_probe=False)
+        ff_needs_probe = bool(ff_info.get("probing"))
+
         prefs = self._load_preferences()
         prefs["concurrency_mode"] = _normalize_concurrency_mode(prefs.get("concurrency_mode"))
-        if not prefs.get("encoder") or prefs["encoder"] not in hw.get("available_encoders", []):
-            prefs["encoder"] = hw.get("recommended_encoder", "libx265")
+        if not hw_needs_probe:
+            if not prefs.get("encoder") or prefs["encoder"] not in hw.get("available_encoders", []):
+                prefs["encoder"] = hw.get("recommended_encoder", "libx265")
+        else:
+            if not prefs.get("encoder"):
+                prefs["encoder"] = hw.get("recommended_encoder", "libx265")
 
         with self._lock:
+            self._hardware_info = hw
+            self._ffmpeg_info_cache = ff_info
             tasks_snapshot = [t.to_dict() for t in self._tasks]
             running = self._queue_running
             update_notice = self._startup_update_notice
             self._startup_update_notice = None
+            init_state_ms = round((time.perf_counter() - t_init0) * 1000, 2)
+            self._startup_metrics = {
+                "webview_to_init_ms": round((t_init0 - self._app_start_perf) * 1000, 1),
+                "init_state_ms": init_state_ms,
+                "app_to_init_done_ms": round((time.perf_counter() - self._app_start_perf) * 1000, 1),
+                "app_to_interactive_ms": None,
+                "hw_cache_read_ms": hw_cache_read_ms,
+                "hw_from_cache": bool(hw.get("from_cache")),
+                "hw_probing": bool(hw_needs_probe),
+                "ffmpeg_from_cache": bool(ff_info.get("from_cache")),
+                "ffmpeg_probing": bool(ff_needs_probe),
+                "ffmpeg_version_ms": float(ff_info.get("ffmpeg_probe_ms") or 0.0),
+                "ffprobe_version_ms": float(ff_info.get("ffprobe_probe_ms") or 0.0),
+                "last_ffmpeg_probe_ms": float(ff_info.get("last_ffmpeg_probe_ms") or 0.0),
+                "last_ffprobe_probe_ms": float(ff_info.get("last_ffprobe_probe_ms") or 0.0),
+                "init_subprocess_count": 0,
+                "hw_probe_timings": dict(hw.get("probe_timings") or {}),
+            }
+            metrics_snap = dict(self._startup_metrics)
+
+        if hw_needs_probe or ff_needs_probe:
+            self._start_background_startup_probes(
+                probe_hw=hw_needs_probe,
+                probe_ffmpeg=ff_needs_probe,
+            )
 
         return {
             "hostname": socket.gethostname(),
             "hardware": hw,
-            "ffmpeg_info": get_ffmpeg_info(),
+            "ffmpeg_info": ff_info,
             "app_info": get_app_info(),
             "update_notice": update_notice,
             "preferences": prefs,
             "tasks": tasks_snapshot,
             "queue_running": running,
             "window_state": self.window_get_state(),
+            "startup_metrics": metrics_snap,
         }
+
+    def get_hardware_state(self) -> dict[str, Any]:
+        """返回当前最新硬件与 FFmpeg 状态快照（供前端兜底同步，避免异步事件丢失）。"""
+        with self._lock:
+            return {
+                "hardware": dict(self._hardware_info) if self._hardware_info else None,
+                "hardware_probing": self._hardware_probing,
+                "ffmpeg_info": dict(self._ffmpeg_info_cache) if self._ffmpeg_info_cache else None,
+                "startup_metrics": dict(self._startup_metrics),
+            }
+
+    def get_startup_metrics(self) -> dict[str, Any]:
+        """返回本次启动各阶段真实耗时统计（仅内存读取，零子进程）。"""
+        with self._lock:
+            return dict(self._startup_metrics)
+
+    def report_ui_interactive(self) -> dict[str, Any]:
+        """由前端首屏渲染完毕后调用，记录从主程序启动到主界面可交互的真实耗时。"""
+        with self._lock:
+            if self._startup_metrics.get("app_to_interactive_ms") is None:
+                self._startup_metrics["app_to_interactive_ms"] = round(
+                    (time.perf_counter() - self._app_start_perf) * 1000, 1
+                )
+            return {"ok": True, "startup_metrics": dict(self._startup_metrics)}
 
     def get_app_info(self) -> dict[str, Any]:
         """读取当前应用版本、运行态及待重启更新状态（纯本地，不联网）。"""
@@ -821,6 +1000,11 @@ class AppBridge:
                     "ok": False,
                     "error": "应用更新包正在准备中，请稍候。",
                 }
+            if self._hardware_probing:
+                return {
+                    "ok": False,
+                    "error": "正在检测本机硬件编码能力，请等待完成后再重启更新。",
+                }
 
         res = launch_staged_update(parent_pid=os.getpid())
         if not res.get("ok"):
@@ -847,19 +1031,24 @@ class AppBridge:
         threading.Thread(target=_shutdown_soon, daemon=True).start()
         return res
 
-    def get_ffmpeg_info(self) -> dict[str, Any]:
-        """读取当前本机 FFmpeg 版本与备份信息（不联网）。"""
-        return get_ffmpeg_info()
+    def get_ffmpeg_info(self, force_refresh: bool = False) -> dict[str, Any]:
+        """读取当前本机 FFmpeg/FFprobe 版本与备份信息（不联网，默认复用版本缓存）。"""
+        info = get_ffmpeg_info(use_cache=not bool(force_refresh), allow_probe=True)
+        with self._lock:
+            self._ffmpeg_info_cache = info
+        return info
 
     def check_ffmpeg_update(self) -> dict[str, Any]:
         """手动联网查询 gyan.dev 最新 FFmpeg 正式版。"""
         return check_ffmpeg_update()
 
     def start_ffmpeg_update(self) -> dict[str, Any]:
-        """后台流式下载、校验并替换 FFmpeg，完成后自动重新检测硬件。"""
+        """后台流式下载、校验并替换 FFmpeg，完成后自动失效缓存并重新检测硬件。"""
         with self._lock:
             if self._queue_running:
                 return {"ok": False, "error": "压制队列正在运行中，请等待完成或中止后再更新 FFmpeg。"}
+            if self._hardware_probing:
+                return {"ok": False, "error": "硬件自检正在进行中，请稍候再更新 FFmpeg。"}
             if self._updating_ffmpeg:
                 return {"ok": False, "error": "FFmpeg 更新正在进行中，请稍候。"}
             self._updating_ffmpeg = True
@@ -871,14 +1060,20 @@ class AppBridge:
                 )
                 hw_refreshed = None
                 if res.get("ok"):
+                    invalidate_hardware_cache()
+                    invalidate_ffmpeg_version_cache()
                     try:
-                        hw_refreshed = self.redetect_hardware()
+                        hw_refreshed = self._run_hardware_redetect_internal()
                     except Exception as exc:
                         res["warning"] = f"FFmpeg 已更新，但重新检测硬件失败: {exc}"
+                ff_latest = get_ffmpeg_info(use_cache=False, allow_probe=True) if res.get("ok") else get_ffmpeg_info()
+                with self._lock:
+                    self._ffmpeg_info_cache = ff_latest
                 payload = {
                     **res,
-                    "ffmpeg_info": get_ffmpeg_info(),
+                    "ffmpeg_info": ff_latest,
                     "hardware": hw_refreshed,
+                    "motw_status": res.get("motw_status") or get_managed_motw_summary(),
                 }
                 self._emit("ffmpeg_update_finished", payload)
             finally:
@@ -899,6 +1094,8 @@ class AppBridge:
         with self._lock:
             if self._queue_running:
                 return {"ok": False, "error": "压制队列正在运行中，无法回滚 FFmpeg。"}
+            if self._hardware_probing:
+                return {"ok": False, "error": "硬件自检正在进行中，请稍候再回滚 FFmpeg。"}
             if self._updating_ffmpeg:
                 return {"ok": False, "error": "FFmpeg 更新正在进行中，无法回滚。"}
             self._updating_ffmpeg = True
@@ -907,15 +1104,91 @@ class AppBridge:
             res = self._updater.rollback()
             hw_refreshed = None
             if res.get("ok"):
-                hw_refreshed = self.redetect_hardware()
+                invalidate_hardware_cache()
+                invalidate_ffmpeg_version_cache()
+                hw_refreshed = self._run_hardware_redetect_internal()
+            ff_latest = get_ffmpeg_info(use_cache=False, allow_probe=True) if res.get("ok") else get_ffmpeg_info()
+            with self._lock:
+                self._ffmpeg_info_cache = ff_latest
             return {
                 **res,
-                "ffmpeg_info": get_ffmpeg_info(),
+                "ffmpeg_info": ff_latest,
                 "hardware": hw_refreshed,
+                "motw_status": res.get("motw_status") or get_managed_motw_summary(),
             }
         finally:
             with self._lock:
                 self._updating_ffmpeg = False
+
+    def get_ffmpeg_health(self, verify_integrity: bool = False) -> dict[str, Any]:
+        """获取 FFmpeg 健康与 MotW 概要（默认不触发基准测速与 211 MiB 哈希扫描）。"""
+        with self._lock:
+            if verify_integrity and self._updating_ffmpeg:
+                return {"ok": False, "error": "FFmpeg 正在更新或回滚中，请稍候再校验。"}
+            prev_ms = self._last_diag_warm_ms
+        return diagnose_ffmpeg_startup(
+            run_benchmark=False,
+            verify_integrity=bool(verify_integrity),
+            previous_warm_ms=prev_ms,
+        )
+
+    def verify_ffmpeg_integrity(self) -> dict[str, Any]:
+        """用户按需触发 bin/ffmpeg.exe 与 bin/ffprobe.exe 的独立 SHA-256 完整性校验。"""
+        with self._lock:
+            if self._updating_ffmpeg:
+                return {"ok": False, "error": "FFmpeg 正在更新或回滚中，请等待完成后再校验。"}
+            ff_cache = dict(self._ffmpeg_info_cache or {})
+        cur_versions = {
+            "ffmpeg.exe": str(ff_cache.get("version") or ""),
+            "ffprobe.exe": str(ff_cache.get("ffprobe_version") or ""),
+        }
+        integrity = verify_managed_ffmpeg_integrity(current_versions=cur_versions)
+        motw = get_managed_motw_summary()
+        with self._lock:
+            self._startup_metrics["sha256_verify_ms"] = float(integrity.get("total_hash_ms") or 0.0)
+        return {
+            "ok": True,
+            "integrity": integrity,
+            "motw": motw,
+        }
+
+    def diagnose_ffmpeg_startup(self, verify_integrity: bool = False) -> dict[str, Any]:
+        """用户手动触发 FFmpeg/FFprobe 启动耗时诊断（区分冷/热启动、MotW 与终端防护扫描建议）。"""
+        with self._lock:
+            if self._updating_ffmpeg:
+                return {"ok": False, "error": "FFmpeg 正在更新或回滚中，请稍候再诊断。"}
+            if self._hardware_probing:
+                return {"ok": False, "error": "硬件自检正在进行中，请等待完成后再诊断。"}
+            prev_ms = self._last_diag_warm_ms
+
+        report = diagnose_ffmpeg_startup(
+            run_benchmark=True,
+            verify_integrity=bool(verify_integrity),
+            previous_warm_ms=prev_ms,
+        )
+        warm_ms = report.get("ffmpeg_warm_ms")
+        with self._lock:
+            if isinstance(warm_ms, (int, float)) and warm_ms > 0:
+                self._last_diag_warm_ms = float(warm_ms)
+            if report.get("integrity"):
+                self._startup_metrics["sha256_verify_ms"] = float(
+                    report["integrity"].get("total_hash_ms") or 0.0
+                )
+        return report
+
+    def unblock_ffmpeg_motw(self) -> dict[str, Any]:
+        """用户显式确认后单次解除已通过 SHA-256 校验的 bin/ffmpeg.exe 与 bin/ffprobe.exe 的 MotW 标记。"""
+        with self._lock:
+            if self._queue_running:
+                return {"ok": False, "error": "压制队列正在运行中，请等待完成后再操作。"}
+            if self._updating_ffmpeg:
+                return {"ok": False, "error": "FFmpeg 正在更新或回滚中，请稍候。"}
+            if self._hardware_probing:
+                return {"ok": False, "error": "硬件自检正在进行中，请稍候。"}
+
+        res = unblock_managed_ffmpeg()
+        self._emit("ffmpeg_health_updated", {"motw": res.get("motw_after"), "integrity": res.get("integrity")})
+        return res
 
     def open_external_url(self, url: str) -> dict[str, Any]:
         """使用系统默认浏览器打开外部下载页（兜底）。"""
@@ -928,11 +1201,51 @@ class AppBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _run_hardware_redetect_internal(self) -> dict[str, Any]:
+        """受控执行强制硬件重测（供手动重测与 FFmpeg 更新/回滚复用，支持退出中止）。"""
+        cancellation = ProbeCancellation()
+        with self._lock:
+            self._hardware_probing = True
+            self._probe_generation += 1
+            gen = self._probe_generation
+            self._probe_cancellation = cancellation
+
+        try:
+            hw = detect_hardware(force=True, cancellation=cancellation)
+            with self._lock:
+                self._hardware_info = hw
+                self._startup_metrics["hw_probe_timings"] = dict(hw.get("probe_timings") or {})
+                self._startup_metrics["hw_probe_duration_sec"] = hw.get("probe_duration_sec")
+                metrics_snap = dict(self._startup_metrics)
+            self._emit(
+                "hardware_ready",
+                {
+                    "ok": True,
+                    "hardware": hw,
+                    "generation": gen,
+                    "startup_metrics": metrics_snap,
+                },
+            )
+            return hw
+        finally:
+            with self._lock:
+                if self._probe_cancellation is cancellation:
+                    self._hardware_probing = False
+                    self._probe_cancellation = None
+
     def redetect_hardware(self) -> dict[str, Any]:
-        """强制重新并发探测硬件编码器并刷新缓存。"""
-        hw = detect_hardware(force=True)
-        self._hardware_info = hw
-        return hw
+        """强制重新并发探测硬件编码器并刷新缓存（防止与已有自检、队列或 FFmpeg 更新冲突）。"""
+        with self._lock:
+            if self._hardware_probing:
+                return {"ok": False, "busy": True, "error": "硬件自检正在进行中，请勿重复启动。"}
+            if self._queue_running:
+                return {"ok": False, "busy": True, "error": "压制队列正在运行中，请等待完成后再重新检测硬件。"}
+            if self._updating_ffmpeg:
+                return {"ok": False, "busy": True, "error": "FFmpeg 正在更新或回滚中，请稍候。"}
+        try:
+            return self._run_hardware_redetect_internal()
+        except ProbeCancelledError:
+            return {"ok": False, "cancelled": True, "error": "硬件自检已中止"}
 
     def pick_files(self) -> dict[str, Any]:
         """弹出原生多选文件对话框并导入所选视频。"""
@@ -1377,6 +1690,8 @@ class AppBridge:
     ) -> dict[str, Any]:
         """启动后台队列压制（支持自动/手动并发与异常降级）。"""
         with self._lock:
+            if self._hardware_probing:
+                return {"ok": False, "error": "正在检测本机硬件编码能力，请等待自检完成后再开始压制。"}
             if self._updating_ffmpeg:
                 return {"ok": False, "error": "正在更新 FFmpeg，请等待更新完成后再开始压制。"}
             if self._queue_running:
@@ -1736,9 +2051,13 @@ class AppBridge:
         return {"ok": True}
 
     def abort_all(self) -> dict[str, Any]:
-        """中止所有正在运行的任务并停止整个队列（窗口关闭时亦调用此方法确保无残留 ffmpeg.exe）。"""
+        """中止所有正在运行的任务、硬件自检子进程并停止整个队列（窗口关闭时亦调用确保无残留进程）。"""
         with self._lock:
             self._abort_requested = True
+            probe_cancel = self._probe_cancellation
+        if probe_cancel is not None:
+            probe_cancel.cancel()
         self._updater.cancel()
+        self._app_updater.cancel()
         stopped_count = self._runner.cancel_all()
         return {"ok": True, "cancelled_running": stopped_count > 0, "stopped_count": stopped_count}

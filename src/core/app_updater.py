@@ -451,6 +451,17 @@ class AppUpdater:
                 except Exception:
                     expected_sha = ""
 
+            if not expected_sha:
+                _safe_rmtree(staging_dir)
+                return {
+                    "ok": False,
+                    "cancelled": False,
+                    "error": (
+                        "该 Release 未提供官方 SHA-256 校验值（缺少 digest 及 .sha256 文件），"
+                        "出于安全考虑已中止自动更新。请点击「浏览器下载页」核验后手动更新。"
+                    ),
+                }
+
             if self._cancel_event.is_set():
                 _safe_rmtree(staging_dir)
                 return {"ok": False, "cancelled": True, "error": "已取消下载"}
@@ -518,17 +529,17 @@ class AppUpdater:
                 _safe_rmtree(staging_dir)
                 return {"ok": False, "cancelled": True, "error": "已取消下载"}
 
-            # 3. 完整性校验（76% -> 82%）
+            # 3. 完整性校验（76% -> 82%，严格要求与官方 SHA-256 完全匹配）
             emit("verifying", 77.0, "正在校验更新包 SHA-256 完整性...")
             actual_sha = hasher.hexdigest().lower()
-            if expected_sha and actual_sha != expected_sha:
+            if not expected_sha or actual_sha != expected_sha:
                 _safe_rmtree(staging_dir)
                 return {
                     "ok": False,
                     "cancelled": False,
                     "error": (
-                        "更新包 SHA-256 校验失败（文件可能损坏），已中止更新。\n"
-                        f"期望：{expected_sha[:16]}...\n实际：{actual_sha[:16]}..."
+                        "更新包 SHA-256 校验失败（文件可能损坏或校验值缺失），已中止更新。\n"
+                        f"期望：{expected_sha[:16] if expected_sha else '缺失'}...\n实际：{actual_sha[:16]}..."
                     ),
                 }
 
@@ -873,9 +884,20 @@ try {
     # 若为整包下载且当前尚无 bin/ 目录，才移入 bin/；已有 bin/ 严格保留不覆盖
     $newBin = Join-Path $PayloadDir "bin"
     $curBin = Join-Path $AppDir "bin"
+    $binReplaced = $false
     if ((Test-Path -LiteralPath $newBin) -and (-not (Test-Path -LiteralPath $curBin))) {
         Set-Progress 88 "正在初始化 FFmpeg bin 目录..."
         Move-WithRetry $newBin $curBin
+        $binReplaced = $true
+    }
+
+    # 当保留用户已有 bin/ 目录时，同步保留旧版 _internal/ffmpeg_manifest.json，避免升级主程序后误判原有 FFmpeg
+    if (-not $binReplaced) {
+        $oldManifest = Join-Path (Join-Path $BackupDir "_internal") "ffmpeg_manifest.json"
+        $newManifest = Join-Path (Join-Path $AppDir "_internal") "ffmpeg_manifest.json"
+        if (Test-Path -LiteralPath $oldManifest) {
+            Copy-Item -LiteralPath $oldManifest -Destination $newManifest -Force -ErrorAction SilentlyContinue
+        }
     }
 
     # 尝试清理新版 DLL 的 Zone.Identifier

@@ -8,8 +8,11 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
+
+_APP_START_PERF = time.perf_counter()
 
 # 支持直接运行 `py src/main.py` 或 `py -m src.main`
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -50,19 +53,17 @@ from webview.dom import DOMEventHandler
 
 from src.api.bridge import AppBridge
 from src.core import get_project_root
-from src.core.hardware import get_config_path
+from src.core.config_store import load_config
 from src.version import APP_DISPLAY_NAME, APP_TAG
 
 
 def _read_initial_theme() -> str:
     """启动前预读主题偏好，匹配初始窗口底色以避免启动闪烁。"""
     try:
-        cfg_path = get_config_path()
-        if cfg_path.is_file():
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            theme = str((data.get("preferences") or {}).get("theme") or "light").strip().lower()
-            if theme in ("light", "dark"):
-                return theme
+        data = load_config()
+        theme = str((data.get("preferences") or {}).get("theme") or "light").strip().lower()
+        if theme in ("light", "dark"):
+            return theme
     except Exception:
         pass
     return "light"
@@ -140,7 +141,7 @@ def main() -> None:
     initial_theme = _read_initial_theme()
     bg_color = "#0d1323" if initial_theme == "dark" else "#dce7ff"
 
-    bridge = AppBridge()
+    bridge = AppBridge(app_start_perf=_APP_START_PERF)
     window = webview.create_window(
         title=f"{APP_DISPLAY_NAME} {APP_TAG} — 硬件加速视频精准压制",
         url=str(ui_index),

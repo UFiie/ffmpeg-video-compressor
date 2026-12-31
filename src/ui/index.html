@@ -7,7 +7,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Compressor v1.10 — 硬件加速视频精准压制</title>
+  <title>Video Compressor v1.11 — 硬件加速视频精准压制</title>
   <link rel="icon" type="image/png" href="app_icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -41,7 +41,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
   <!-- FFmpeg 版本与更新管理弹窗 -->
   <div id="ffmpeg-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ffmpeg-modal-title">
-    <div class="modal-card">
+    <div class="modal-card modal-card-wide">
       <div class="modal-header">
         <h3 class="modal-title" id="ffmpeg-modal-title">FFmpeg 引擎管理</h3>
         <button type="button" class="circle-icon-btn" id="btn-close-ffmpeg-modal" title="关闭">
@@ -66,6 +66,41 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
             <span class="modal-info-label">引擎路径</span>
             <span class="modal-info-path" id="ff-bin-path" title="">--</span>
           </div>
+        </div>
+
+        <!-- 健康状态、按需 SHA-256 校验与启动耗时诊断 -->
+        <div class="ff-health-box" id="ff-health-box">
+          <div class="ff-health-head">
+            <span class="ff-health-title">健康状态与启动诊断</span>
+            <div class="ff-health-actions">
+              <button type="button" id="btn-ff-verify" class="glass-btn btn-xs-pad">完整性校验</button>
+              <button type="button" id="btn-ff-diagnose" class="glass-btn btn-xs-pad">启动诊断</button>
+            </div>
+          </div>
+
+          <div class="ff-health-rows">
+            <div class="modal-info-row">
+              <span class="modal-info-label">启动耗时</span>
+              <span class="modal-info-val tabular" id="ff-health-latency">--</span>
+            </div>
+            <div class="modal-info-row">
+              <span class="modal-info-label">Windows 标记</span>
+              <span class="modal-info-val" id="ff-health-motw">未检测</span>
+            </div>
+            <div class="modal-info-row">
+              <span class="modal-info-label">完整性校验</span>
+              <span class="modal-info-val" id="ff-health-integrity">未校验（按需触发）</span>
+            </div>
+          </div>
+
+          <div class="ff-unblock-row hidden" id="ff-unblock-row">
+            <div class="ff-unblock-note" id="ff-unblock-note">
+              检测到便携目录 bin/ 下的 FFmpeg 文件带有 Windows 互联网下载标记（MotW）。解除前将先执行独立 SHA-256 校验，且仅作用于上述两个文件。
+            </div>
+            <button type="button" id="btn-ff-unblock" class="glass-btn btn-xs-pad">校验并解除标记</button>
+          </div>
+
+          <div class="ff-diag-notes hidden" id="ff-diag-notes"></div>
         </div>
 
         <div id="ff-status-banner" class="modal-status-banner hidden"></div>
@@ -110,7 +145,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="modal-info-row">
             <span class="modal-info-label">当前版本</span>
             <span class="modal-info-val tabular">
-              <strong id="app-cur-version">v1.10</strong>
+              <strong id="app-cur-version">v1.11</strong>
               <span class="mini-pill mini-pill-hw" id="app-mode-pill">便携版</span>
             </span>
           </div>
@@ -192,7 +227,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="app-icon" aria-hidden="true">
             <img src="app_icon.png" alt="" class="app-icon-img" />
           </div>
-          <span class="app-name">Video Compressor <span class="tabular" id="app-title-version">v1.10</span></span>
+          <span class="app-name">Video Compressor <span class="tabular" id="app-title-version">v1.11</span></span>
         </div>
 
         <button
@@ -309,7 +344,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="pop-item-left">
             <span class="pop-item-title">版本号</span>
             <span class="pop-item-val tabular" id="info-app-val">
-              <span id="info-app-ver">v1.10</span>
+              <span id="info-app-ver">v1.11</span>
               <span class="pop-tag" id="info-app-tag">便携版</span>
             </span>
           </div>

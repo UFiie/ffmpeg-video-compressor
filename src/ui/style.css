@@ -2014,6 +2014,76 @@ body.is-native-frame .win-controls {
   gap: 6px;
 }
 
+.ff-health-box {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  background: var(--inset-bg);
+  border: 1px solid var(--inset-border);
+  border-radius: 12px;
+  padding: 11px 13px;
+}
+.ff-health-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ff-health-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.ff-health-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ff-health-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ff-unblock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+.ff-unblock-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  flex: 1;
+}
+.ff-diag-notes {
+  border-top: 1px solid var(--divider);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  user-select: text;
+}
+.ff-diag-item {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.ff-diag-item.is-suggest {
+  color: var(--text-primary);
+}
+.ff-diag-hash {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
 .confirm-delete-msg {
   font-size: 13px;
   color: var(--text-primary);

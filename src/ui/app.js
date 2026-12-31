@@ -52,8 +52,14 @@
     hostname: "",
     theme: "light",
     windowState: { frameless: true, maximized: false },
+    bootstrapped: false,
+    pendingBackendEvents: [],
     hardware: null,
+    hardwareProbing: false,
+    userTouchedEncoder: false,
     ffmpegInfo: null,
+    ffmpegHealth: null,
+    ffmpegHealthBusy: false,
     ffmpegUpdating: false,
     ffmpegLatest: "",
     ffmpegHasUpdate: false,
@@ -611,17 +617,51 @@
   }
 
   // ==================== 硬件编码器与信息气泡渲染 ====================
+  function updateStartQueueButtonState() {
+    const startBtn = $("btn-start-queue");
+    if (!startBtn) return;
+    const hasPending = state.tasks.some((t) => t.status === "pending");
+    startBtn.disabled = !hasPending || state.hardwareProbing;
+    startBtn.title = state.hardwareProbing
+      ? "正在检测硬件能力，请等待自检完成后再开始压缩"
+      : "";
+  }
+
+  function updateRedetectButtonState() {
+    const btn = $("btn-redetect");
+    if (!btn) return;
+    const icon = btn.querySelector(".redetect-icon");
+    const label = btn.querySelector(".redetect-label");
+    btn.disabled = state.hardwareProbing || state.queueRunning || state.ffmpegUpdating;
+    icon?.classList.toggle("spinning", state.hardwareProbing);
+    if (label) {
+      label.textContent = state.hardwareProbing ? "检测中..." : "重新检测";
+    }
+  }
+
   function renderDeviceInfo() {
     const hw = state.hardware;
     const el = $("info-device-val");
     if (!el) return;
     const host = state.hostname || (hw && hw.hostname) || "未知主机";
+    if (state.hardwareProbing || (hw && hw.probing)) {
+      el.textContent = "正在检测硬件能力……";
+      el.title = `${host} · 正在后台检测可用硬件编码器`;
+      return;
+    }
+    if (hw && hw.probe_error) {
+      el.textContent = "硬件检测失败，请重新检测";
+      el.title = `${host} · ${hw.probe_error}`;
+      return;
+    }
     const recEnc = (hw && hw.recommended_encoder) || state.options.encoder || "";
     const vendorName = vendorFriendlyName(getEncoderVendor(recEnc));
     el.textContent = `${host} · ${vendorName}`;
-    if (hw && hw.probe_duration_sec != null) {
-      const cacheStr = hw.from_cache ? "缓存命中" : "刚检测";
-      el.title = `${host} · 推荐 ${recEnc || "无"}（${cacheStr} ${hw.probe_duration_sec.toFixed(2)}s）`;
+    if (hw && hw.from_cache) {
+      const durStr = hw.probe_duration_sec != null ? `（上次自检 ${hw.probe_duration_sec.toFixed(2)}s）` : "";
+      el.title = `已从缓存加载硬件信息 · 推荐 ${recEnc || "无"}${durStr}`;
+    } else if (hw && hw.probe_duration_sec != null) {
+      el.title = `硬件自检完成 · ${hw.probe_duration_sec.toFixed(2)}s · 推荐 ${recEnc || "无"}`;
     }
   }
 
@@ -635,11 +675,30 @@
 
   function renderHardware() {
     const hw = state.hardware;
-    if (!hw) return;
-
     const select = $("encoder-select");
+    if (!hw || !select) return;
+
+    const isProbing = Boolean(state.hardwareProbing || hw.probing);
     select.innerHTML = "";
 
+    if (isProbing) {
+      const opt = document.createElement("option");
+      opt.value = state.options.encoder || "libx265";
+      opt.textContent = "正在检测硬件能力……";
+      select.appendChild(opt);
+      select.disabled = true;
+      document.querySelectorAll(".codec-pill").forEach((btn) => {
+        btn.disabled = true;
+        btn.classList.remove("active");
+      });
+      renderDeviceInfo();
+      updateHwScaleControl();
+      updateStartQueueButtonState();
+      updateRedetectButtonState();
+      return;
+    }
+
+    select.disabled = false;
     const details = hw.details || [];
     const hwGroup = document.createElement("optgroup");
     hwGroup.label = "可用硬件编码器";
@@ -669,14 +728,20 @@
     if (cpuGroup.children.length > 0) select.appendChild(cpuGroup);
     if (unavailableGroup.children.length > 0) select.appendChild(unavailableGroup);
 
-    if (!state.options.encoder || !(hw.available_encoders || []).includes(state.options.encoder)) {
-      state.options.encoder = hw.recommended_encoder || (hw.available_encoders || [])[0] || "libx265";
+    const availableList = hw.available_encoders || [];
+    if (
+      !state.options.encoder ||
+      (availableList.length > 0 && !availableList.includes(state.options.encoder))
+    ) {
+      state.options.encoder = hw.recommended_encoder || availableList[0] || "libx265";
     }
     select.value = state.options.encoder;
 
     renderDeviceInfo();
     updateCodecPills();
     updateHwScaleControl();
+    updateStartQueueButtonState();
+    updateRedetectButtonState();
   }
 
   function updateCodecPills() {
@@ -699,7 +764,9 @@
     const verEl = $("info-ffmpeg-ver");
     const srcEl = $("info-ffmpeg-src");
     if (verEl) {
-      if (!info || !info.available) {
+      if (info && info.probing) {
+        verEl.textContent = "检测中...";
+      } else if (!info || !info.available) {
         verEl.textContent = "未就绪";
       } else {
         const ver = String(info.version || "--");
@@ -760,6 +827,276 @@
     }
 
     $("ff-progress-box").classList.toggle("hidden", !updating);
+    renderFfmpegHealthSection();
+  }
+
+  function formatIntegrityLabel(integrity) {
+    if (!integrity) {
+      return { text: "未校验（按需触发）", cls: "mini-pill-sw" };
+    }
+    const srcMap = {
+      official_portable: "官方便携版",
+      in_app_update: "应用内更新",
+      verified_mixed: "受信任来源",
+      custom: "自定义版本",
+    };
+    const overall = integrity.overall;
+    if (overall === "verified") {
+      const src = srcMap[integrity.source] || "可信来源";
+      return { text: `✓ 已通过 · ${src}`, cls: "mini-pill-hw" };
+    }
+    if (overall === "custom") {
+      return { text: "自定义版本（非随附）", cls: "mini-pill-sw" };
+    }
+    if (overall === "mismatch") {
+      return { text: "校验不匹配", cls: "mini-pill-warn" };
+    }
+    if (overall === "missing") {
+      return { text: "bin/ 目录未内置", cls: "mini-pill-sw" };
+    }
+    if (overall === "error") {
+      return { text: "校验异常", cls: "mini-pill-warn" };
+    }
+    return { text: "缺少标准校验清单", cls: "mini-pill-sw" };
+  }
+
+  function formatMotwLabel(motw, isBundled) {
+    if (!isBundled) {
+      return { text: "仅限便携 bin/ 管理", cls: "mini-pill-sw" };
+    }
+    if (!motw) {
+      return { text: "未检测", cls: "mini-pill-sw" };
+    }
+    const map = {
+      absent: { text: "未检测到", cls: "mini-pill-hw" },
+      present: { text: "存在下载标记 (MotW)", cls: "mini-pill-warn" },
+      unsupported: { text: "文件系统不支持", cls: "mini-pill-sw" },
+      denied: { text: "无读取权限", cls: "mini-pill-warn" },
+      error: { text: "检测异常", cls: "mini-pill-warn" },
+      unknown: { text: "未检测到文件", cls: "mini-pill-sw" },
+    };
+    return map[motw.overall] || { text: motw.overall || "未知", cls: "mini-pill-sw" };
+  }
+
+  function renderFfmpegHealthSection() {
+    const latEl = $("ff-health-latency");
+    const motwEl = $("ff-health-motw");
+    const intEl = $("ff-health-integrity");
+    const unblockRow = $("ff-unblock-row");
+    const diagNotes = $("ff-diag-notes");
+    if (!latEl || !motwEl || !intEl) return;
+
+    const health = state.ffmpegHealth;
+    const busy = state.ffmpegHealthBusy || state.ffmpegUpdating;
+    const locked = busy || state.queueRunning || state.hardwareProbing;
+
+    if ($("btn-ff-verify")) $("btn-ff-verify").disabled = busy;
+    if ($("btn-ff-diagnose")) $("btn-ff-diagnose").disabled = busy || state.hardwareProbing;
+    if ($("btn-ff-unblock")) $("btn-ff-unblock").disabled = locked;
+
+    const info = state.ffmpegInfo || {};
+    const isBundled = health ? Boolean(health.is_bundled) : Boolean(info.is_bundled);
+
+    if (!health) {
+      latEl.textContent = "--";
+      motwEl.innerHTML = `<span class="mini-pill mini-pill-sw">读取中...</span>`;
+      intEl.innerHTML = `<span class="mini-pill mini-pill-sw">未校验（按需触发）</span>`;
+      unblockRow?.classList.add("hidden");
+      diagNotes?.classList.add("hidden");
+      return;
+    }
+
+    // 1. 启动耗时
+    const warmMs = health.ffmpeg_warm_ms;
+    const statusMap = {
+      normal: { text: "正常", cls: "mini-pill-hw" },
+      slow: { text: "较慢", cls: "mini-pill-warn" },
+      abnormal: { text: "异常偏慢", cls: "mini-pill-warn" },
+      error: { text: "检测失败", cls: "mini-pill-warn" },
+    };
+    const st = statusMap[health.perf_status] || { text: "待诊断", cls: "mini-pill-sw" };
+    if (typeof warmMs === "number" && warmMs > 0) {
+      let deltaHtml = "";
+      if (typeof health.delta_ms === "number" && health.delta_ms !== 0) {
+        const sign = health.delta_ms > 0 ? "+" : "";
+        deltaHtml = `<span class="mini-pill ${health.delta_ms < 0 ? "mini-pill-hw" : "mini-pill-sw"}">${sign}${health.delta_ms.toFixed(0)} ms</span>`;
+      }
+      latEl.innerHTML = `<span>${Math.round(warmMs)} ms</span><span class="mini-pill ${st.cls}">${st.text}</span>${deltaHtml}`;
+    } else {
+      latEl.innerHTML = `<span class="mini-pill mini-pill-sw">点击「启动诊断」实测</span>`;
+    }
+
+    // 2. MotW 状态
+    const motwMeta = formatMotwLabel(health.motw, isBundled);
+    motwEl.innerHTML = `<span class="mini-pill ${motwMeta.cls}">${escapeHtml(motwMeta.text)}</span>`;
+
+    // 3. 完整性校验状态
+    const intMeta = formatIntegrityLabel(health.integrity);
+    const hashMsTxt =
+      health.integrity && health.integrity.total_hash_ms > 0
+        ? ` <span class="ff-diag-hash">(${Math.round(health.integrity.total_hash_ms)} ms)</span>`
+        : "";
+    intEl.innerHTML = `<span class="mini-pill ${intMeta.cls}">${escapeHtml(intMeta.text)}</span>${hashMsTxt}`;
+
+    // 4. 仅便携版且检测到 MotW 时，展示显式单次解除入口（D1=A）
+    const showUnblock = Boolean(isBundled && health.motw && health.motw.any_present);
+    unblockRow?.classList.toggle("hidden", !showUnblock);
+
+    // 5. 详细诊断/校验结果（仅在实测诊断、异常耗时或已校验时展示，保持正常态简洁）
+    const showNotes = Boolean(
+      health.benchmarked ||
+        health.integrity ||
+        health.perf_status === "abnormal" ||
+        health.perf_status === "slow"
+    );
+    if (diagNotes) {
+      if (!showNotes) {
+        diagNotes.classList.add("hidden");
+        diagNotes.innerHTML = "";
+      } else {
+        const lines = [];
+        if (health.benchmarked && typeof health.ffmpeg_first_ms === "number") {
+          const fpTxt = typeof health.ffprobe_ms === "number" ? ` · ffprobe ${Math.round(health.ffprobe_ms)} ms` : "";
+          lines.push(
+            `<div class="ff-diag-item"><span>•</span><span>实测耗时：首次 ${Math.round(health.ffmpeg_first_ms)} ms / 热启动 ${Math.round(health.ffmpeg_warm_ms || health.ffmpeg_first_ms)} ms${fpTxt}</span></div>`
+          );
+        }
+        (health.findings || []).forEach((f) => {
+          lines.push(`<div class="ff-diag-item"><span>•</span><span>${escapeHtml(f)}</span></div>`);
+        });
+        (health.suggestions || []).forEach((s) => {
+          lines.push(`<div class="ff-diag-item is-suggest"><span>→</span><span>${escapeHtml(s)}</span></div>`);
+        });
+        if (health.integrity && health.integrity.files) {
+          ["ffmpeg.exe", "ffprobe.exe"].forEach((fname) => {
+            const fitem = health.integrity.files[fname];
+            if (fitem && fitem.sha256) {
+              lines.push(
+                `<div class="ff-diag-hash">${escapeHtml(fname)} SHA-256: ${escapeHtml(fitem.sha256.slice(0, 24))}… (${escapeHtml(fitem.status)})</div>`
+              );
+            }
+          });
+        }
+        diagNotes.innerHTML = lines.join("");
+        diagNotes.classList.toggle("hidden", lines.length === 0);
+      }
+    }
+  }
+
+  async function refreshFfmpegHealth({ verifyIntegrity = false } = {}) {
+    const api = getApi();
+    if (!api || !api.get_ffmpeg_health) return;
+    try {
+      const res = await api.get_ffmpeg_health(Boolean(verifyIntegrity));
+      if (res && !res.error) {
+        state.ffmpegHealth = res;
+        renderFfmpegHealthSection();
+      }
+    } catch (_) {}
+  }
+
+  async function runFfmpegIntegrityVerify() {
+    if (state.ffmpegHealthBusy || state.ffmpegUpdating) return;
+    state.ffmpegHealthBusy = true;
+    const btn = $("btn-ff-verify");
+    if (btn) btn.textContent = "校验中...";
+    renderFfmpegHealthSection();
+    try {
+      const res = await getApi().verify_ffmpeg_integrity();
+      if (res && res.ok) {
+        state.ffmpegHealth = {
+          ...(state.ffmpegHealth || { is_bundled: Boolean(state.ffmpegInfo && state.ffmpegInfo.is_bundled) }),
+          integrity: res.integrity,
+          motw: res.motw,
+        };
+        const overall = res.integrity && res.integrity.overall;
+        if (overall === "verified") {
+          setFfmpegBanner(`SHA-256 完整性校验通过（耗时 ${Math.round(res.integrity.total_hash_ms || 0)} ms）。`, "ok");
+        } else if (overall === "custom") {
+          setFfmpegBanner("检测到 bin/ 中为自定义版本的 FFmpeg（非随附版本或应用内更新版本），仍可正常使用。", "");
+        } else if (overall === "unknown") {
+          setFfmpegBanner("当前环境缺少出厂校验清单（如源码运行或旧版便携包），已完成哈希计算。", "");
+        } else {
+          setFfmpegBanner("SHA-256 校验未通过或文件缺失，请查看下方详情或通过「检查更新」重新安装官方版本。", "warn");
+        }
+      } else {
+        setFfmpegBanner((res && res.error) || "完整性校验失败", "err");
+      }
+    } catch (err) {
+      setFfmpegBanner(`完整性校验异常: ${err}`, "err");
+    } finally {
+      state.ffmpegHealthBusy = false;
+      if (btn) btn.textContent = "完整性校验";
+      renderFfmpegHealthSection();
+    }
+  }
+
+  async function runFfmpegStartupDiagnose() {
+    if (state.ffmpegHealthBusy || state.ffmpegUpdating || state.hardwareProbing) return;
+    state.ffmpegHealthBusy = true;
+    const btn = $("btn-ff-diagnose");
+    if (btn) btn.textContent = "诊断中...";
+    renderFfmpegHealthSection();
+    try {
+      const res = await getApi().diagnose_ffmpeg_startup(false);
+      if (res && res.error && res.ok === false && !res.benchmarked) {
+        setFfmpegBanner(res.error, "warn");
+      } else if (res) {
+        state.ffmpegHealth = {
+          ...res,
+          integrity: res.integrity || (state.ffmpegHealth && state.ffmpegHealth.integrity) || null,
+        };
+        if (res.perf_status === "abnormal") {
+          setFfmpegBanner("检测到 FFmpeg 启动耗时异常偏慢（>1500 ms），请查看下方排查建议。", "warn");
+        } else if (res.perf_status === "slow") {
+          setFfmpegBanner("检测到 FFmpeg 启动略慢（500–1500 ms），详情见下方诊断结果。", "");
+        } else if (res.perf_status === "normal") {
+          setFfmpegBanner(`启动诊断完成：FFmpeg 热启动 ${Math.round(res.ffmpeg_warm_ms || 0)} ms（正常）。`, "ok");
+        } else {
+          setFfmpegBanner("启动诊断未成功执行 FFmpeg，请检查 bin/ 或系统 PATH。", "err");
+        }
+      }
+    } catch (err) {
+      setFfmpegBanner(`启动诊断失败: ${err}`, "err");
+    } finally {
+      state.ffmpegHealthBusy = false;
+      if (btn) btn.textContent = "启动诊断";
+      renderFfmpegHealthSection();
+    }
+  }
+
+  async function runFfmpegUnblockMotw() {
+    if (state.ffmpegHealthBusy || state.ffmpegUpdating || state.queueRunning || state.hardwareProbing) return;
+    state.ffmpegHealthBusy = true;
+    const btn = $("btn-ff-unblock");
+    if (btn) btn.textContent = "校验并解除中...";
+    renderFfmpegHealthSection();
+    try {
+      const res = await getApi().unblock_ffmpeg_motw();
+      if (res) {
+        state.ffmpegHealth = {
+          ...(state.ffmpegHealth || { is_bundled: true }),
+          motw: res.motw_after || (state.ffmpegHealth && state.ffmpegHealth.motw),
+          integrity: res.integrity || (state.ffmpegHealth && state.ffmpegHealth.integrity),
+        };
+        if (res.ok) {
+          setFfmpegBanner(
+            `已通过 SHA-256 校验并解除 ${res.removed_count || 0} 个文件的 Windows 下载标记。可点击「启动诊断」对比实际耗时变化。`,
+            "ok"
+          );
+          showToast("已解除 FFmpeg/FFprobe 下载标记", "success");
+        } else {
+          const msg = (res.errors && res.errors.join("\n")) || res.error || "未能解除下载标记，已保留原有安全状态。";
+          setFfmpegBanner(msg, "warn");
+        }
+      }
+    } catch (err) {
+      setFfmpegBanner(`解除标记失败: ${err}`, "err");
+    } finally {
+      state.ffmpegHealthBusy = false;
+      if (btn) btn.textContent = "校验并解除标记";
+      renderFfmpegHealthSection();
+    }
   }
 
   async function runFfmpegUpdateCheck() {
@@ -803,6 +1140,7 @@
       setFfmpegBanner("压制队列正在运行中，请待压制完成或中止后再执行更新或回滚。", "warn");
     }
     $("ffmpeg-modal").classList.remove("hidden");
+    refreshFfmpegHealth({ verifyIntegrity: false });
     if (autoCheck && !state.ffmpegUpdating) {
       runFfmpegUpdateCheck();
     }
@@ -816,7 +1154,7 @@
   // ==================== 应用版本气泡与自动更新弹窗 ====================
   function renderAppVersionBadge() {
     const info = state.appInfo;
-    const tag = (info && info.current_tag) || "v1.10";
+    const tag = (info && info.current_tag) || "v1.11";
     const ready = info && info.ready_update;
 
     const titleVer = $("app-title-version");
@@ -871,7 +1209,7 @@
     const lockedByQueue = state.queueRunning || state.ffmpegUpdating;
 
     const curVerEl = $("app-cur-version");
-    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.10";
+    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.11";
 
     const modePill = $("app-mode-pill");
     if (modePill) {
@@ -1318,8 +1656,8 @@
       concSel.disabled = state.queueRunning;
     }
 
-    const hasPending = state.tasks.some((t) => t.status === "pending");
-    $("btn-start-queue").disabled = !hasPending;
+    updateStartQueueButtonState();
+    updateRedetectButtonState();
 
     if (state.tasks.length === 0) {
       emptyEl.classList.remove("hidden");
@@ -1904,9 +2242,60 @@
   }
 
   // ==================== 后端主动推送事件 ====================
-  window.__onBackendEvent = function (event, payload) {
+  function applyHardwareReadyPayload(payload) {
+    if (!payload || !payload.hardware) return;
+    const hw = payload.hardware;
+    const wasProbing = state.hardwareProbing;
+    state.hardware = hw;
+    state.hardwareProbing = Boolean(hw.probing);
+
+    // 仅在用户未主动切换编码器且当前编码器不可用时，采用推荐编码器，绝不覆盖用户修改的其他参数
+    const avail = hw.available_encoders || [];
+    if (
+      !state.userTouchedEncoder &&
+      (!state.options.encoder || (avail.length > 0 && !avail.includes(state.options.encoder)))
+    ) {
+      state.options.encoder = hw.recommended_encoder || avail[0] || "libx265";
+    }
+
+    renderHardware();
+    schedulePreview();
+
+    if (wasProbing && !state.hardwareProbing) {
+      if (payload.ok === false || hw.probe_error) {
+        showToast(`硬件检测失败，请重新检测：${payload.error || hw.probe_error || ""}`, "error");
+      } else if (hw.probe_duration_sec != null) {
+        showToast(
+          `硬件自检完成 · ${hw.probe_duration_sec.toFixed(2)}s（推荐 ${hw.recommended_encoder}）`,
+          "success"
+        );
+      }
+    }
+  }
+
+  function applyFfmpegInfoReadyPayload(payload) {
+    if (!payload || !payload.ffmpeg_info) return;
+    state.ffmpegInfo = payload.ffmpeg_info;
+    renderFfmpegBadge();
+    renderFfmpegModal();
+  }
+
+  function dispatchBackendEvent(event, payload) {
     if (event === "window_state_changed") {
       applyWindowState(payload);
+    } else if (event === "hardware_ready") {
+      applyHardwareReadyPayload(payload);
+    } else if (event === "ffmpeg_info_ready") {
+      applyFfmpegInfoReadyPayload(payload);
+    } else if (event === "ffmpeg_health_updated") {
+      if (payload) {
+        state.ffmpegHealth = {
+          ...(state.ffmpegHealth || { is_bundled: Boolean(state.ffmpegInfo && state.ffmpegInfo.is_bundled) }),
+          motw: payload.motw || (state.ffmpegHealth && state.ffmpegHealth.motw),
+          integrity: payload.integrity || (state.ffmpegHealth && state.ffmpegHealth.integrity),
+        };
+        renderFfmpegHealthSection();
+      }
     } else if (event === "queue_updated") {
       state.tasks = payload.tasks || [];
       state.queueRunning = Boolean(payload.queue_running);
@@ -1997,7 +2386,18 @@
       }
       renderFfmpegBadge();
       renderFfmpegModal();
+      if (payload.ok) {
+        refreshFfmpegHealth({ verifyIntegrity: false });
+      }
     }
+  }
+
+  window.__onBackendEvent = function (event, payload) {
+    if (!state.bootstrapped && (event === "hardware_ready" || event === "ffmpeg_info_ready")) {
+      state.pendingBackendEvents.push({ event, payload });
+      return;
+    }
+    dispatchBackendEvent(event, payload);
   };
 
   window.__setDropOverlay = function (active) {
@@ -2059,28 +2459,41 @@
 
     // 信息气泡三项交互
     $("btn-redetect").addEventListener("click", async () => {
-      const btn = $("btn-redetect");
-      const icon = btn.querySelector(".redetect-icon");
-      const label = btn.querySelector(".redetect-label");
-      btn.disabled = true;
-      icon?.classList.add("spinning");
-      if (label) label.textContent = "检测中...";
+      if (state.hardwareProbing) return;
+      state.hardwareProbing = true;
+      renderHardware();
       try {
         const hw = await getApi().redetect_hardware();
-        state.hardware = hw;
-        state.options.encoder = hw.recommended_encoder;
-        renderHardware();
-        schedulePreview();
-        showToast(
-          `硬件自检完成（耗时 ${hw.probe_duration_sec.toFixed(2)}s），推荐 ${hw.recommended_encoder}`,
-          "success"
-        );
+        if (hw && hw.busy) {
+          showToast(hw.error || "硬件自检正在进行中，请稍候", "info");
+          return;
+        }
+        if (hw && hw.cancelled) {
+          return;
+        }
+        if (hw && hw.available_encoders) {
+          const needNotify = state.hardwareProbing;
+          state.hardware = hw;
+          state.hardwareProbing = false;
+          state.options.encoder = hw.recommended_encoder;
+          renderHardware();
+          schedulePreview();
+          if (needNotify) {
+            showToast(
+              `硬件自检完成 · ${hw.probe_duration_sec.toFixed(2)}s，推荐 ${hw.recommended_encoder}`,
+              "success"
+            );
+          }
+        }
       } catch (err) {
+        state.hardwareProbing = false;
+        renderHardware();
         showToast(`硬件自检失败: ${err}`, "error");
       } finally {
-        btn.disabled = false;
-        icon?.classList.remove("spinning");
-        if (label) label.textContent = "重新检测";
+        if (state.hardwareProbing && state.hardware && !state.hardware.probing) {
+          state.hardwareProbing = false;
+          renderHardware();
+        }
       }
     });
     $("btn-info-check-ffmpeg").addEventListener("click", () => openFfmpegModal({ autoCheck: true }));
@@ -2099,6 +2512,7 @@
 
     // 编码器下拉 & 格式胶囊切换
     $("encoder-select").addEventListener("change", (e) => {
+      state.userTouchedEncoder = true;
       state.options.encoder = e.target.value;
       updateCodecPills();
       updateHwScaleControl();
@@ -2110,6 +2524,7 @@
         const details = (state.hardware && state.hardware.details) || [];
         const match = details.find((d) => d.codec === codec && d.available);
         if (match) {
+          state.userTouchedEncoder = true;
           state.options.encoder = match.encoder;
           $("encoder-select").value = match.encoder;
           updateCodecPills();
@@ -2418,6 +2833,9 @@
     $("ffmpeg-modal").addEventListener("click", (e) => {
       if (e.target === $("ffmpeg-modal")) closeFfmpegModal();
     });
+    $("btn-ff-verify")?.addEventListener("click", runFfmpegIntegrityVerify);
+    $("btn-ff-diagnose")?.addEventListener("click", runFfmpegStartupDiagnose);
+    $("btn-ff-unblock")?.addEventListener("click", runFfmpegUnblockMotw);
     $("btn-ff-open-page").addEventListener("click", async () => {
       const url = (state.ffmpegInfo && state.ffmpegInfo.download_page_url) || "https://www.gyan.dev/ffmpeg/builds/";
       await getApi().open_external_url(url);
@@ -2463,6 +2881,7 @@
           state.ffmpegHasUpdate = false;
           setFfmpegBanner(`已回滚至 FFmpeg ${res.restored_version || ""} 并完成硬件重测。`, "ok");
           showToast(`已回滚至 FFmpeg ${res.restored_version || ""}`, "success");
+          refreshFfmpegHealth({ verifyIntegrity: false });
         } else {
           setFfmpegBanner(res.error || "回滚失败", "err");
           showToast(res.error || "回滚失败", "error");
@@ -2581,6 +3000,7 @@
       const init = await api.init_state();
       state.hostname = init.hostname || "";
       state.hardware = init.hardware || null;
+      state.hardwareProbing = Boolean(init.hardware && init.hardware.probing);
       state.ffmpegInfo = init.ffmpeg_info || null;
       state.appInfo = init.app_info || null;
       state.tasks = init.tasks || [];
@@ -2597,6 +3017,25 @@
       syncFormFromOptions();
       renderQueue();
       await refreshPreview();
+
+      state.bootstrapped = true;
+      if (state.pendingBackendEvents.length > 0) {
+        const queued = state.pendingBackendEvents.splice(0, state.pendingBackendEvents.length);
+        queued.forEach((item) => dispatchBackendEvent(item.event, item.payload));
+      } else if (state.hardwareProbing || (state.ffmpegInfo && state.ffmpegInfo.probing)) {
+        // 兜底同步一次最新快照，防止极端竞态下后台事件在注册前完成
+        try {
+          const snap = await api.get_hardware_state();
+          if (snap && snap.ffmpeg_info && !snap.ffmpeg_info.probing && state.ffmpegInfo && state.ffmpegInfo.probing) {
+            applyFfmpegInfoReadyPayload({ ok: Boolean(snap.ffmpeg_info.available), ffmpeg_info: snap.ffmpeg_info });
+          }
+          if (snap && snap.hardware && !snap.hardware.probing && state.hardwareProbing) {
+            applyHardwareReadyPayload({ ok: !snap.hardware.probe_error, hardware: snap.hardware });
+          }
+        } catch (_) {}
+      }
+
+      api.report_ui_interactive?.().catch(() => {});
 
       if (init.update_notice) {
         if (init.update_notice.type === "success") {
