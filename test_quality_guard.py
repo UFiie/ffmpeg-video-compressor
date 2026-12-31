@@ -406,6 +406,43 @@ class BridgeInflationAndDeleteTests(unittest.TestCase):
             self.assertTrue(src_file.exists())
             self.assertFalse(task.output_deleted)
 
+    def test_output_path_auto_increments_without_overwriting(self) -> None:
+        import re
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_file = Path(tmpdir) / "video1.mp4"
+            src_file.write_bytes(b"SRC")
+            media = _make_high_bitrate_media(str(src_file))
+
+            # 验证三种编码器简称与时间戳格式（源文件名_编码方式_YYYYMMDD_HHMM）
+            for enc, tag in (("hevc_qsv", "hevc"), ("av1_nvenc", "av1"), ("libx264", "h.264")):
+                p = build_encode_plan(
+                    media,
+                    EncodeOptions(encoder=enc, mode="quality", quality=24, output_dir=tmpdir),
+                    ffmpeg_path="ffmpeg",
+                )
+                self.assertRegex(
+                    Path(p.output_path).name,
+                    rf"^video1_{re.escape(tag)}_\d{{8}}_\d{{4}}\.mp4$",
+                )
+
+            opts = EncodeOptions(encoder="libx265", mode="quality", quality=24, output_dir=tmpdir)
+            plan0 = build_encode_plan(media, opts, ffmpeg_path="ffmpeg")
+            out0 = Path(plan0.output_path)
+            stem0 = out0.stem
+
+            # 同分钟内已存在同名文件时自动递增为 ... (1).mp4
+            out0.write_bytes(b"RUN1")
+            plan1 = build_encode_plan(media, opts, ffmpeg_path="ffmpeg")
+            out1 = Path(plan1.output_path)
+            self.assertEqual(out1.name, f"{stem0} (1).mp4")
+
+            # 并发占位或文件已存在时继续递增为 ... (2).mp4
+            plan2 = build_encode_plan(
+                media, opts, ffmpeg_path="ffmpeg", reserved_output_paths={str(out1)}
+            )
+            self.assertEqual(Path(plan2.output_path).name, f"{stem0} (2).mp4")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

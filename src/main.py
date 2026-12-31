@@ -50,7 +50,22 @@ from webview.dom import DOMEventHandler
 
 from src.api.bridge import AppBridge
 from src.core import get_project_root
+from src.core.hardware import get_config_path
 from src.version import APP_DISPLAY_NAME, APP_TAG
+
+
+def _read_initial_theme() -> str:
+    """启动前预读主题偏好，匹配初始窗口底色以避免启动闪烁。"""
+    try:
+        cfg_path = get_config_path()
+        if cfg_path.is_file():
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            theme = str((data.get("preferences") or {}).get("theme") or "light").strip().lower()
+            if theme in ("light", "dark"):
+                return theme
+    except Exception:
+        pass
+    return "light"
 
 
 def _resolve_ui_index() -> Path:
@@ -116,27 +131,44 @@ def main() -> None:
     if not ui_index.is_file():
         raise FileNotFoundError(f"未找到前端入口文件: {ui_index}")
 
+    use_native_frame = os.environ.get("VC_NATIVE_FRAME", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    frameless_enabled = not use_native_frame
+    initial_theme = _read_initial_theme()
+    bg_color = "#0d1323" if initial_theme == "dark" else "#dce7ff"
+
     bridge = AppBridge()
     window = webview.create_window(
         title=f"{APP_DISPLAY_NAME} {APP_TAG} — 硬件加速视频精准压制",
         url=str(ui_index),
         js_api=bridge,
-        width=1180,
-        height=760,
-        min_size=(940, 620),
-        background_color="#0d1016",
+        width=1240,
+        height=780,
+        min_size=(960, 620),
+        resizable=True,
+        frameless=frameless_enabled,
+        easy_drag=False,
+        background_color=bg_color,
         text_select=True,
     )
     assert window is not None
-    bridge.attach_window(window)
+    bridge.attach_window(window, frameless=frameless_enabled, min_size=(960, 620))
+
+    def on_shown() -> None:
+        bridge.configure_native_window()
 
     def on_loaded() -> None:
         _bind_native_drag_and_drop(window, bridge)
+        bridge.configure_native_window()
 
     def on_closing() -> bool:
         bridge.abort_all()
         return True
 
+    window.events.shown += on_shown
     window.events.loaded += on_loaded
     window.events.closing += on_closing
 

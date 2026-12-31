@@ -10,6 +10,7 @@ import os
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -485,11 +486,39 @@ def _assemble_command(
     return cmd
 
 
-def _build_output_path(media: MediaInfo, output_dir: str | None, output_ext: str) -> Path:
+def _resolve_codec_short_name(encoder: str) -> str:
+    """将编码器名称映射为输出文件名用的编码简称（hevc / av1 / h.264）。"""
+    enc = str(encoder or "").strip().lower()
+    if enc.startswith("hevc") or "265" in enc:
+        return "hevc"
+    if "av1" in enc:
+        return "av1"
+    return "h.264"
+
+
+def _build_output_path(
+    media: MediaInfo,
+    output_dir: str | None,
+    output_ext: str,
+    encoder: str = "",
+    reserved_paths: set[str] | None = None,
+    now: datetime | None = None,
+) -> Path:
     src = Path(media.path)
     out_dir = Path(output_dir).resolve() if output_dir else src.parent
     ext = output_ext if output_ext.startswith(".") else f".{output_ext}"
-    return out_dir / f"{src.stem}_compressed{ext.lower()}"
+    ext_lower = ext.lower()
+    codec_tag = _resolve_codec_short_name(encoder)
+    ts = (now or datetime.now()).strftime("%Y%m%d_%H%M")
+    base_name = f"{src.stem}_{codec_tag}_{ts}"
+    normalized_reserved = {os.path.normcase(str(Path(p).resolve())) for p in (reserved_paths or ())}
+
+    candidate = out_dir / f"{base_name}{ext_lower}"
+    idx = 1
+    while candidate.exists() or os.path.normcase(str(candidate.resolve())) in normalized_reserved:
+        candidate = out_dir / f"{base_name} ({idx}){ext_lower}"
+        idx += 1
+    return candidate
 
 
 def build_encode_plan(
@@ -500,6 +529,7 @@ def build_encode_plan(
     av1_bframe_caps: dict[str, Any] | None = None,
     cpu_avx512: bool = False,
     logical_cpus: list[int] | None = None,
+    reserved_output_paths: set[str] | None = None,
 ) -> EncodePlan:
     """根据视频元数据与用户配置，反推码率、计算分辨率并生成完整 FFmpeg 命令及回退命令。"""
     ffmpeg_bin = ffmpeg_path or resolve_binary("ffmpeg")
@@ -537,7 +567,13 @@ def build_encode_plan(
     elif options.mode != "quality":
         errors.append(f"不支持的压制模式: {options.mode}")
 
-    output_path = _build_output_path(media, options.output_dir, options.output_ext)
+    output_path = _build_output_path(
+        media,
+        options.output_dir,
+        options.output_ext,
+        encoder=options.encoder,
+        reserved_paths=reserved_output_paths,
+    )
     target_res = compute_target_resolution(
         width=media.width,
         height=media.height,

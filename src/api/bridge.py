@@ -70,14 +70,20 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "encoding_preset": "balanced",
     "rate_control": "abr_1pass",
     "concurrency_mode": "auto",
+    "theme": "light",
 }
+
+
+def _normalize_theme(raw: Any) -> str:
+    val = str(raw or "light").strip().lower()
+    return val if val in ("light", "dark") else "light"
 
 
 def _normalize_concurrency_mode(raw: Any) -> str:
     val = str(raw or "auto").strip().lower()
     return val if val in VALID_CONCURRENCY_MODES else "auto"
 
-# 允许按单个视频独立覆盖的参数键（编码器 encoder 始终保持全队共用）
+# 允许按单个视频独立覆盖的参数键（编码器 encoder 与输出目录 output_dir 始终保持全队共用）
 TASK_OPTION_KEYS: tuple[str, ...] = (
     "mode",
     "target_value",
@@ -86,7 +92,6 @@ TASK_OPTION_KEYS: tuple[str, ...] = (
     "resolution",
     "max_fps",
     "audio_mode",
-    "output_dir",
     "output_ext",
     "enable_hw_scale",
     "enable_avx512",
@@ -302,6 +307,12 @@ class AppBridge:
 
     def __init__(self) -> None:
         self._window: Any = None
+        self._frameless: bool = False
+        self._min_size: tuple[int, int] = (960, 620)
+        self._is_maximized: bool = False
+        self._restore_bounds: tuple[int, int, int, int] | None = None
+        self._resize_ctx: dict[str, Any] | None = None
+        self._native_configured: bool = False
         self._lock = threading.RLock()
         self._emit_lock = threading.Lock()
         self._tasks: list[QueueTask] = []
@@ -309,6 +320,7 @@ class AppBridge:
         self._queue_running = False
         self._abort_requested = False
         self._running_task_ids: set[str] = set()
+        self._reserved_output_paths: set[str] = set()
         self._effective_concurrency: int = 1
         self._degraded_to_single: bool = False
         self._worker_thread: threading.Thread | None = None
@@ -321,8 +333,313 @@ class AppBridge:
         self._app_update_thread: threading.Thread | None = None
         self._startup_update_notice: dict[str, Any] | None = consume_startup_update_notice()
 
-    def attach_window(self, window: Any) -> None:
+    def attach_window(
+        self,
+        window: Any,
+        frameless: bool = False,
+        min_size: tuple[int, int] = (960, 620),
+    ) -> None:
         self._window = window
+        self._frameless = bool(frameless)
+        self._min_size = min_size
+
+    def _run_on_native_ui(self, fn: Any, async_invoke: bool = False) -> Any:
+        """在 WinForms UI 线程安全执行窗口操作；非 WinForms 平台直接返回 None。"""
+        win = self._window
+        native = getattr(win, "native", None) if win is not None else None
+        if native is None:
+            return None
+        try:
+            from System import Func, Object
+
+            if getattr(native, "InvokeRequired", False):
+                if async_invoke:
+                    native.BeginInvoke(Func[Object](lambda: (fn(native), None)[1]))
+                    return None
+                return native.Invoke(Func[Object](lambda: fn(native)))
+            return fn(native)
+        except Exception:
+            try:
+                return fn(native)
+            except Exception:
+                return None
+
+    @staticmethod
+    def _set_win11_corners(hwnd: int, rounded: bool) -> None:
+        if os.name != "nt" or not hwnd:
+            return
+        try:
+            from ctypes import wintypes
+
+            # DWMWA_WINDOW_CORNER_PREFERENCE = 33; DWMWCP_ROUND = 2; DWMWCP_DONOTROUND = 1
+            pref = ctypes.c_int(2 if rounded else 1)
+            dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+            dwm.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+            dwm(wintypes.HWND(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _get_cursor_pos() -> tuple[int, int] | None:
+        if os.name != "nt":
+            return None
+        try:
+            from ctypes import wintypes
+
+            pt = wintypes.POINT()
+            if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+                return int(pt.x), int(pt.y)
+        except Exception:
+            pass
+        return None
+
+    def configure_native_window(self) -> None:
+        """在 Windows 无边框模式下补齐任务栏最小化风格与 Win11 原生圆角。"""
+        if os.name != "nt" or not self._frameless or self._native_configured:
+            return
+
+        def _apply(form: Any) -> None:
+            from ctypes import wintypes
+
+            hwnd = int(form.Handle.ToInt64())
+            # 保留 WS_MINIMIZEBOX (0x00020000) 让点击任务栏图标可正常最小化/还原
+            GWL_STYLE = -16
+            WS_MINIMIZEBOX = 0x00020000
+            try:
+                user32 = ctypes.windll.user32
+                user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+                user32.GetWindowLongW.restype = wintypes.LONG
+                user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+                user32.SetWindowLongW.restype = wintypes.LONG
+                style = user32.GetWindowLongW(wintypes.HWND(hwnd), GWL_STYLE)
+                if not (style & WS_MINIMIZEBOX):
+                    user32.SetWindowLongW(wintypes.HWND(hwnd), GWL_STYLE, style | WS_MINIMIZEBOX)
+            except Exception:
+                pass
+            self._set_win11_corners(hwnd, rounded=not self._is_maximized)
+            self._native_configured = True
+
+        self._run_on_native_ui(_apply)
+
+    def window_get_state(self) -> dict[str, Any]:
+        return {
+            "frameless": self._frameless,
+            "maximized": self._is_maximized,
+        }
+
+    def window_minimize(self) -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False}
+        try:
+            self._window.minimize()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def window_toggle_maximize(self) -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False, "maximized": self._is_maximized}
+
+        if os.name == "nt" and self._frameless and getattr(self._window, "native", None) is not None:
+            def _toggle(form: Any) -> bool:
+                import System.Windows.Forms as WinForms
+                from System.Drawing import Rectangle
+
+                hwnd = int(form.Handle.ToInt64())
+                if not self._is_maximized:
+                    self._restore_bounds = (
+                        int(form.Location.X),
+                        int(form.Location.Y),
+                        int(form.Width),
+                        int(form.Height),
+                    )
+                    wa = WinForms.Screen.FromControl(form).WorkingArea
+                    form.Bounds = Rectangle(wa.X, wa.Y, wa.Width, wa.Height)
+                    self._is_maximized = True
+                    self._set_win11_corners(hwnd, rounded=False)
+                else:
+                    if self._restore_bounds:
+                        rx, ry, rw, rh = self._restore_bounds
+                        form.Bounds = Rectangle(rx, ry, rw, rh)
+                    else:
+                        wa = WinForms.Screen.FromControl(form).WorkingArea
+                        scale = float(getattr(form, "_scale", 1.0) or 1.0)
+                        rw = int(1240 * scale)
+                        rh = int(780 * scale)
+                        rx = wa.X + max(0, (wa.Width - rw) // 2)
+                        ry = wa.Y + max(0, (wa.Height - rh) // 2)
+                        form.Bounds = Rectangle(rx, ry, rw, rh)
+                    self._is_maximized = False
+                    self._set_win11_corners(hwnd, rounded=True)
+                return self._is_maximized
+
+            res = self._run_on_native_ui(_toggle)
+            maximized = bool(res) if res is not None else self._is_maximized
+            self._emit("window_state_changed", self.window_get_state())
+            return {"ok": True, "maximized": maximized}
+
+        # 非 Windows 或原生标题栏兜底
+        try:
+            if self._is_maximized:
+                self._window.restore()
+                self._is_maximized = False
+            else:
+                self._window.maximize()
+                self._is_maximized = True
+            self._emit("window_state_changed", self.window_get_state())
+            return {"ok": True, "maximized": self._is_maximized}
+        except Exception as exc:
+            return {"ok": False, "maximized": self._is_maximized, "error": str(exc)}
+
+    def window_close(self) -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False}
+        try:
+            self._window.destroy()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def window_start_drag(self) -> dict[str, Any]:
+        """触发 Win32 原生标题栏拖拽（若当前为最大化状态，先按鼠标位置自然还原）。"""
+        if os.name != "nt" or not self._frameless or self._window is None:
+            return {"ok": False}
+
+        def _drag(form: Any) -> None:
+            from System.Drawing import Rectangle
+
+            hwnd = int(form.Handle.ToInt64())
+            if self._is_maximized:
+                pos = self._get_cursor_pos()
+                if self._restore_bounds:
+                    _, _, rw, rh = self._restore_bounds
+                else:
+                    scale = float(getattr(form, "_scale", 1.0) or 1.0)
+                    rw, rh = int(1240 * scale), int(780 * scale)
+                if pos and form.Width > 0:
+                    cx, cy = pos
+                    ratio = max(0.15, min(0.85, (cx - form.Location.X) / float(form.Width)))
+                    new_x = int(cx - rw * ratio)
+                    new_y = int(cy - 22)
+                else:
+                    new_x, new_y = form.Location.X, form.Location.Y
+                form.Bounds = Rectangle(new_x, new_y, rw, rh)
+                self._is_maximized = False
+                self._set_win11_corners(hwnd, rounded=True)
+                self._emit("window_state_changed", self.window_get_state())
+
+            from ctypes import wintypes
+
+            WM_NCLBUTTONDOWN = 0x00A1
+            HTCAPTION = 2
+            user32 = ctypes.windll.user32
+            user32.ReleaseCapture.argtypes = []
+            user32.ReleaseCapture.restype = wintypes.BOOL
+            user32.SendMessageW.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+            ]
+            user32.SendMessageW.restype = ctypes.c_ssize_t
+            user32.ReleaseCapture()
+            user32.SendMessageW(wintypes.HWND(hwnd), WM_NCLBUTTONDOWN, HTCAPTION, 0)
+
+        self._run_on_native_ui(_drag, async_invoke=True)
+        return {"ok": True}
+
+    def window_begin_resize(self, edge: str) -> dict[str, Any]:
+        """记录无边框窗口 8 方向边缘缩放初始状态（采用 Win32 物理坐标避免 DPI 偏移）。"""
+        if os.name != "nt" or not self._frameless or self._is_maximized or self._window is None:
+            return {"ok": False}
+        valid_edges = {"n", "s", "e", "w", "ne", "nw", "se", "sw"}
+        edge_key = str(edge or "").strip().lower()
+        if edge_key not in valid_edges:
+            return {"ok": False}
+        pos = self._get_cursor_pos()
+        if pos is None:
+            return {"ok": False}
+
+        def _capture(form: Any) -> dict[str, Any]:
+            scale = float(getattr(form, "_scale", 1.0) or 1.0)
+            return {
+                "edge": edge_key,
+                "start_cx": pos[0],
+                "start_cy": pos[1],
+                "x": int(form.Location.X),
+                "y": int(form.Location.Y),
+                "w": int(form.Width),
+                "h": int(form.Height),
+                "min_w": int(self._min_size[0] * scale),
+                "min_h": int(self._min_size[1] * scale),
+                "hwnd": int(form.Handle.ToInt64()),
+            }
+
+        ctx = self._run_on_native_ui(_capture)
+        if not isinstance(ctx, dict):
+            return {"ok": False}
+        self._resize_ctx = ctx
+        return {"ok": True}
+
+    def window_step_resize(self) -> dict[str, Any]:
+        """按当前鼠标物理坐标更新窗口尺寸，严格遵循最小尺寸且对侧边缘锁定不偏移。"""
+        ctx = self._resize_ctx
+        if not ctx or os.name != "nt" or self._is_maximized:
+            return {"ok": False}
+        pos = self._get_cursor_pos()
+        if pos is None:
+            return {"ok": False}
+
+        dx = pos[0] - ctx["start_cx"]
+        dy = pos[1] - ctx["start_cy"]
+        edge = ctx["edge"]
+        x, y, w, h = ctx["x"], ctx["y"], ctx["w"], ctx["h"]
+        min_w, min_h = ctx["min_w"], ctx["min_h"]
+
+        new_x, new_y, new_w, new_h = x, y, w, h
+        if "e" in edge:
+            new_w = max(min_w, w + dx)
+        if "s" in edge:
+            new_h = max(min_h, h + dy)
+        if "w" in edge:
+            new_w = max(min_w, w - dx)
+            new_x = x + (w - new_w)
+        if "n" in edge:
+            new_h = max(min_h, h - dy)
+            new_y = y + (h - new_h)
+
+        SWP_NOZORDER = 0x0004
+        SWP_NOACTIVATE = 0x0010
+        try:
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            user32.SetWindowPos.argtypes = [
+                wintypes.HWND,
+                wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wintypes.UINT,
+            ]
+            user32.SetWindowPos.restype = wintypes.BOOL
+            user32.SetWindowPos(
+                wintypes.HWND(ctx["hwnd"]),
+                None,
+                int(new_x),
+                int(new_y),
+                int(new_w),
+                int(new_h),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            return {"ok": True}
+        except Exception:
+            return {"ok": False}
+
+    def window_end_resize(self) -> dict[str, Any]:
+        self._resize_ctx = None
+        return {"ok": True}
 
     def _emit(self, event: str, payload: Any) -> None:
         win = self._window
@@ -354,6 +671,7 @@ class AppBridge:
         prefs["cpu_affinity"] = normalize_cpu_affinity(prefs.get("cpu_affinity"), available_cpus)
         prefs["encoding_preset"] = normalize_encoding_preset(prefs.get("encoding_preset"))
         prefs["rate_control"] = normalize_rate_control(prefs.get("rate_control"))
+        prefs["theme"] = _normalize_theme(prefs.get("theme"))
         return prefs
 
     def save_preferences(self, prefs: dict[str, Any]) -> dict[str, Any]:
@@ -370,6 +688,8 @@ class AppBridge:
             if key in prefs:
                 if key == "concurrency_mode":
                     merged[key] = _normalize_concurrency_mode(prefs[key])
+                elif key == "theme":
+                    merged[key] = _normalize_theme(prefs[key])
                 elif key == "cpu_affinity":
                     available_cpus, _ = get_logical_cpus()
                     merged[key] = normalize_cpu_affinity(prefs[key], available_cpus)
@@ -383,6 +703,12 @@ class AppBridge:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         return {"ok": True, "preferences": merged}
+
+    def save_theme(self, theme: str) -> dict[str, Any]:
+        """单独持久化外观主题偏好（light / dark）。"""
+        normalized = _normalize_theme(theme)
+        self.save_preferences({"theme": normalized})
+        return {"ok": True, "theme": normalized}
 
     def save_concurrency_mode(self, mode: str) -> dict[str, Any]:
         """单独持久化并发模式偏好（auto / 1 / 2 / 3）。"""
@@ -435,6 +761,7 @@ class AppBridge:
             "preferences": prefs,
             "tasks": tasks_snapshot,
             "queue_running": running,
+            "window_state": self.window_get_state(),
         }
 
     def get_app_info(self) -> dict[str, Any]:
@@ -1119,6 +1446,7 @@ class AppBridge:
 
         def _execute_single_task(task: QueueTask, started_concurrency: int) -> None:
             nonlocal custom_used
+            reserved_key: str | None = None
             try:
                 task_options = self._build_task_effective_options(
                     task, global_options_dict, fallback_encoder
@@ -1127,14 +1455,19 @@ class AppBridge:
                 av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
                 cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
                 logical_cpus, _ = get_logical_cpus()
-                plan = build_encode_plan(
-                    task.media,
-                    task_options,
-                    hw_scale_caps=hw_scale_caps,
-                    av1_bframe_caps=av1_bframe_caps,
-                    cpu_avx512=cpu_avx512,
-                    logical_cpus=logical_cpus,
-                )
+                with self._lock:
+                    plan = build_encode_plan(
+                        task.media,
+                        task_options,
+                        hw_scale_caps=hw_scale_caps,
+                        av1_bframe_caps=av1_bframe_caps,
+                        cpu_avx512=cpu_avx512,
+                        logical_cpus=logical_cpus,
+                        reserved_output_paths=set(self._reserved_output_paths),
+                    )
+                    if plan.is_valid and plan.output_path:
+                        reserved_key = os.path.normcase(str(Path(plan.output_path).resolve()))
+                        self._reserved_output_paths.add(reserved_key)
                 use_custom = (
                     custom_command is not None
                     and not custom_used
@@ -1327,6 +1660,8 @@ class AppBridge:
             finally:
                 with self._lock:
                     self._running_task_ids.discard(task.id)
+                    if reserved_key is not None:
+                        self._reserved_output_paths.discard(reserved_key)
 
         def _worker_loop() -> None:
             while True:

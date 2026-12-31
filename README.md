@@ -1,4 +1,4 @@
-# Video Compressor (v1.9)
+# Video Compressor (v1.10)
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
@@ -19,7 +19,10 @@
   - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，无论是否缩放分辨率均默认走全硬件解码零拷贝直通，显著降低 CPU 占用并进一步提速。
   - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
   - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
-- **现代暗色桌面交互、自适应多任务并发与引擎自管理（v1.9 升级）**
+- **Liquid Glass 磨砂玻璃双主题桌面交互、无边框一体化顶栏与引擎自管理（v1.10 升级）**
+  - **全新 Liquid Glass 视觉重构与无边框一体化顶栏（v1.10 升级）**：升级为冰蓝浅色（默认）/ 深色磨砂双主题界面，支持一键切换并持久化；将系统原生标题栏升级为 54px 无边框一体化顶栏，支持顶栏原生拖拽、双击最大化/还原（不遮挡 Windows 任务栏）、8 方向边缘缩放与 Win11 原生圆角（保留 `VC_NATIVE_FRAME=1` 回退开关）。
+  - **输出文件智能命名与防覆盖保护（v1.10 新增）**：导出文件名自动采用 `源文件名_编码方式_YYYYMMDD_HHMM`（如 `video_hevc_20261231_1107.mp4`），同分钟内重名或并发冲突时自动递增 `(1)`、`(2)`，不再静默覆盖历史导出文件。
+  - **应用内自更新与轻量更新包支持（v1.10 新增）**：点击顶栏 `ⓘ` 信息气泡中的版本号可检测 GitHub Releases 新版本，支持优先下载不含 `bin/` 的轻量 `-app.zip` 更新包、SHA-256 校验及手动确认重启替换，完整保留本地 `config.json` 与 `FFmpeg`。
   - **全新应用图标与顶部 GitHub 快捷入口（v1.9 新增）**：采用全新透明底多尺寸图标（覆盖 `.exe` / 任务栏 / 窗口标题栏 / 界面 Logo）；移除底部 GitHub 链接整行，在左上角版本号右侧新增与界面配色统一的 GitHub 描边按钮，点击直接用浏览器打开仓库首页。
   - **目标体积模式「压制速度 / 画质精细度」滑块优化（v1.9 升级）**：将容易误解的五档下拉框改为五档滑块条，文案调整为直观的「极速 · 画质较糙 / 偏快 · 略降画质 / 均衡 · 推荐 / 精细 · 耗时较长 / 极致 · 耗时最长」，并实时提示对画质与耗时的影响。
   - **CPU 2-pass 与自定义命令增强（v1.9 修复/升级）**：支持自定义微调 2-pass 两行 FFmpeg 命令并同步预览双行命令；修复 `-x264-params` / `-x265-params` 参数分隔符为冒号 `:`；优化 2-pass 第一遍进度 ETA 显示与子进程管道关闭清理。
@@ -86,7 +89,7 @@ py test_stage1.py [可选本地视频路径] [--target-mb 10]
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.9-win64-portable.zip`。
+打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成完整便携包 `VideoCompressor-v1.10-win64-portable.zip` 与轻量更新包 `VideoCompressor-v1.10-win64-app.zip`。
 
 ## 开源协议 (License)
 
