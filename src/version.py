@@ -5,12 +5,12 @@
 
 from __future__ import annotations
 
-APP_NAME = "VideoCompressor"
-APP_DISPLAY_NAME = "Video Compressor"
+APP_NAME = "Velo"
+APP_DISPLAY_NAME = "Velo"
 APP_VERSION = "1.13"
 APP_TAG = f"v{APP_VERSION}"
 
-GITHUB_REPO = "UFiie/ffmpeg-video-compressor"
+GITHUB_REPO = "UFiie/Velo"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"

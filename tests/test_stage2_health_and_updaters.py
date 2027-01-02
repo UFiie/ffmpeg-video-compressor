@@ -34,7 +34,7 @@ def _write_fake_motw(path: Path, zone_id: str = "3") -> bool:
         return False
     try:
         with open(f"{path}:Zone.Identifier", "w", encoding="utf-8") as fh:
-            fh.write(f"[ZoneTransfer]\nZoneId={zone_id}\nHostUrl=https://github.com/UFiie/ffmpeg-video-compressor\n")
+            fh.write(f"[ZoneTransfer]\nZoneId={zone_id}\nHostUrl=https://github.com/UFiie/Velo\n")
         return True
     except OSError:
         return False
@@ -312,8 +312,8 @@ class AppUpdaterStrictSha256AndBuildTests(unittest.TestCase):
             release_without_sha = {
                 "latest_version": "9.9.9",
                 "latest_tag": "v9.9.9",
-                "asset_name": "VideoCompressor-v9.9.9-win64-app.zip",
-                "asset_url": "https://example.com/VideoCompressor-v9.9.9-win64-app.zip",
+                "asset_name": "Velo-v9.9.9-win64-app.zip",
+                "asset_url": "https://example.com/Velo-v9.9.9-win64-app.zip",
                 "asset_size": 1024,
                 "asset_sha256": "",
                 "sha_sidecar_url": "",
@@ -336,10 +336,10 @@ class AppUpdaterStrictSha256AndBuildTests(unittest.TestCase):
     def test_build_helpers_generate_manifest_and_zip_sha256_sidecars(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            app_dir = root / "VideoCompressor"
+            app_dir = root / "Velo"
             (app_dir / "bin").mkdir(parents=True)
             (app_dir / "_internal").mkdir(parents=True)
-            (app_dir / "VideoCompressor.exe").write_bytes(b"exe-content")
+            (app_dir / "Velo.exe").write_bytes(b"exe-content")
             (app_dir / "_internal" / "runtime.dll").write_bytes(b"dll-content")
             (app_dir / "bin" / "ffmpeg.exe").write_bytes(b"ff-bin")
             (app_dir / "bin" / "ffprobe.exe").write_bytes(b"fp-bin")
@@ -359,26 +359,26 @@ class AppUpdaterStrictSha256AndBuildTests(unittest.TestCase):
             self.assertTrue(check["all_verified"])
 
             # 完整便携包包含 bin/、manifest 与 .sha256 伴随文件
-            full_zip = root / "VideoCompressor-v1.11-win64-portable.zip"
+            full_zip = root / "Velo-v1.11-win64-portable.zip"
             build_script._create_portable_zip(app_dir, full_zip, exclude_bin=False)
-            full_sha_file = root / "VideoCompressor-v1.11-win64-portable.zip.sha256"
+            full_sha_file = root / "Velo-v1.11-win64-portable.zip.sha256"
             self.assertTrue(full_sha_file.is_file())
             self.assertTrue(full_sha_file.read_text(encoding="utf-8").startswith(build_script._compute_file_sha256(full_zip)))
             with zipfile.ZipFile(full_zip, "r") as zf:
                 names = set(zf.namelist())
-                self.assertIn("VideoCompressor/bin/ffmpeg.exe", names)
-                self.assertIn("VideoCompressor/_internal/ffmpeg_manifest.json", names)
+                self.assertIn("Velo/bin/ffmpeg.exe", names)
+                self.assertIn("Velo/_internal/ffmpeg_manifest.json", names)
 
             # 轻量包不含 bin/ 与 ffmpeg_manifest.json，但生成 .sha256 伴随文件
-            app_zip = root / "VideoCompressor-v1.11-win64-app.zip"
+            app_zip = root / "Velo-v1.11-win64-app.zip"
             build_script._create_portable_zip(app_dir, app_zip, exclude_bin=True)
-            app_sha_file = root / "VideoCompressor-v1.11-win64-app.zip.sha256"
+            app_sha_file = root / "Velo-v1.11-win64-app.zip.sha256"
             self.assertTrue(app_sha_file.is_file())
             self.assertTrue(app_sha_file.read_text(encoding="utf-8").startswith(build_script._compute_file_sha256(app_zip)))
             with zipfile.ZipFile(app_zip, "r") as zf:
                 names = set(zf.namelist())
-                self.assertNotIn("VideoCompressor/bin/ffmpeg.exe", names)
-                self.assertNotIn("VideoCompressor/_internal/ffmpeg_manifest.json", names)
+                self.assertNotIn("Velo/bin/ffmpeg.exe", names)
+                self.assertNotIn("Velo/_internal/ffmpeg_manifest.json", names)
 
 
 class BridgeStage2MutexTests(unittest.TestCase):

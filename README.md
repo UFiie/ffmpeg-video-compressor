@@ -1,16 +1,16 @@
-# Video Compressor (v1.12)
+# Velo (v1.13)
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
-> A lightweight, portable Windows video compression tool powered by FFmpeg.
+> **Velo** is a lightweight, portable Windows video compression tool powered by FFmpeg.
 >
-> Precisely compress videos to a target file size with automatic GPU hardware encoding (NVIDIA NVENC, AMD AMF, Intel QSV), zero-copy hardware scaling, batch processing, and intelligent audio handling.
+> Precisely compress videos by target file size or video bitrate with automatic GPU hardware encoding (NVIDIA NVENC, AMD AMF, Intel QSV), zero-copy hardware scaling, batch processing, and intelligent audio handling.
 >
 > Designed for users who want smaller video files without manually configuring complex FFmpeg commands.
 
-一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
+**Velo** 是一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**按目标体积或码率精准压制**的痛点。
 
-![Video Compressor v1.12 主界面](docs/screenshot.png)
+![Velo v1.13 主界面](docs/screenshot.png)
 
 ## 核心特性
 
@@ -25,7 +25,8 @@
   - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，无论是否缩放分辨率均默认走全硬件解码零拷贝直通，显著降低 CPU 占用并进一步提速。
   - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
   - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
-- **Liquid Glass 磨砂玻璃双主题桌面交互、无边框一体化顶栏与引擎自管理（v1.10 / v1.11 / v1.12 升级）**
+- **Liquid Glass 磨砂玻璃双主题桌面交互、无边框一体化顶栏与引擎自管理（v1.10 / v1.11 / v1.12 / v1.13 升级）**
+  - **「体积 / 码率」双滑条联动与单视频作用域重构（v1.13 新增）**：升级为期望输出体积与期望输出码率双滑条（1%～100% 高精度双向反算，支持点击百分比及数值精确输入）；默认未设置空态，右侧参数修改默认仅作用于当前选中视频，点击右上角「应用到全部」后按各视频原始体积/码率同比例应用；左侧队列按需展示每个已设置视频的「压缩设置」摘要，未设置视频在开始压缩前自动拦截提醒。
   - **系统托盘后台压制、关闭行为记忆与压缩率展示优化（v1.12 新增）**：支持 Windows 通知区域系统托盘（最小化到托盘后后台继续压制、单击图标恢复窗口、托盘右键支持打开主窗口与退出软件）；关闭确认弹窗新增「记住本次选择，以后不再提示」复选框（压制中退出仍保留风险预警防止误杀），并在「偏好设置」气泡中提供 `每次询问 / 最小化到托盘 / 退出软件` 三档切换；增加退出状态保护以防止退出过程中遗漏或新起 FFmpeg 子进程；左侧已完成任务卡片的压制后百分比统一改为对比原始体积（`节省 XX.X%` / `比原文件大 +X.X%`）。
   - **后台异步自检、版本/AVX-512 缓存与引擎健康诊断（v1.11 新增）**：将首次硬件自检移至后台异步执行并加入 SetupAPI 物理显卡厂商预过滤与统一原子配置存储；缓存 FFmpeg/FFprobe/备份版本及 AVX-512 实测结果实现二次启动零 FFmpeg 子进程；在 FFmpeg 引擎管理弹窗内新增按需 SHA-256 完整性校验、启动耗时诊断（区分终端防护目录扫描与 MotW）与单次显式解除标记；主程序自更新启用严格 SHA-256 校验，打包脚本自动产出出厂校验清单与 `.sha256` 文件。
   - **全新 Liquid Glass 视觉重构与无边框一体化顶栏（v1.10 升级）**：升级为冰蓝浅色（默认）/ 深色磨砂双主题界面，支持一键切换并持久化；将系统原生标题栏升级为 54px 无边框一体化顶栏，支持顶栏原生拖拽、双击最大化/还原（不遮挡 Windows 任务栏）、8 方向边缘缩放与 Win11 原生圆角（保留 `VC_NATIVE_FRAME=1` 回退开关）。
@@ -37,7 +38,7 @@
   - **压制体积膨胀防护与一键清理（v1.8 新增）**：压制进行中实时比对已生成体积并高亮超原体积状态；完成后若输出反而大于原视频，自动弹出警告、高亮膨胀比例，并支持经轻量确认一键将膨胀输出文件移入 Windows 回收站（严格保护原视频）。
   - **CPU 软编精细化控制（AVX-512 & CPU 亲和性）**：使用 CPU 软件编码时支持 AVX-512 指令集开关、逻辑 CPU 亲和性绑定（支持混合架构 P/E 核一键选择与 `libx265` 掩码持续约束），并修复 AVX-512 复选框默认状态判断。
   - **应用内 FFmpeg 手动检查更新与一键回滚（v1.7 新增）**：启动不自动联网；点击顶部 FFmpeg 版本徽章可手动查询 gyan.dev 最新正式版，流式下载并校验 SHA-256 与 `-version` 预检后安全替换，自动备份旧版至 `bin/backup/` 并重测硬件，兼容异常可一键秒级回滚。
-  - **Windows MotW 锁定双保险修复（v1.7 新增）**：便携包内置 `VideoCompressor.exe.config`（`loadFromRemoteSources`）+ 启动前静默清理 `_internal` 下 `.dll` 的 `Zone.Identifier` 标记，彻底解决浏览器下载解压后 `.NET` 拒绝加载 `Python.Runtime.dll` 的问题。
+  - **Windows MotW 锁定双保险修复（v1.7 新增）**：便携包内置 `Velo.exe.config`（`loadFromRemoteSources`）+ 启动前静默清理 `_internal` 下 `.dll` 的 `Zone.Identifier` 标记，彻底解决浏览器下载解压后 `.NET` 拒绝加载 `Python.Runtime.dll` 的问题。
   - 支持全窗口原生拖拽导入（直接读取 `pywebviewFullPath`，不触发浏览器内存复制）与多文件批量队列；支持 **「应用到全部 / 仅当前视频」** 全局默认 + 单任务独立参数覆盖（编码器全队共用）。
   - **自适应 / 可选多任务并发（v1.6 新增）**：队列工具栏支持 `自动 / 1 / 2 / 3` 并发模式切换（默认 `自动`：全硬件管线保持 1 路避免争抢编码引擎，高核数 CPU 处理 1080p 软缩/软编时自动提升至 2 路）；并发启动初期若遇显存/会话上限异常退出，自动降级为单任务顺序压制并重新排队；支持单任务精准取消且互不干扰。
   - 一体化「压制前后对照设置表」实时预览原视频与预计压制后参数，支持 `.mp4` / `.mkv` 输出封装与 `2160p / 1440p / 1080p / 720p`、`60 / 30 / 24 fps` 快捷档位。
@@ -55,7 +56,7 @@
 ## 目录结构
 
 ```text
-video-compressor/
+Velo/
 ├── bin/                    # 放置便携版 ffmpeg.exe / ffprobe.exe（为空时自动回退系统 PATH）
 ├── docs/
 │   └── screenshot.png      # 软件界面截图
@@ -98,7 +99,7 @@ py tests/test_stage1.py [可选本地视频路径] [--target-mb 10]
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录（含内置 `_internal/ffmpeg_manifest.json` 出厂校验清单），并在 `dist/` 生成完整便携包 `VideoCompressor-v1.12-win64-portable.zip`、轻量更新包 `VideoCompressor-v1.12-win64-app.zip` 及对应的 `.sha256` 校验文件。
+打包完成后会在 `dist/Velo/` 生成绿色便携目录（含内置 `_internal/ffmpeg_manifest.json` 出厂校验清单），并在 `dist/` 生成完整便携包 `Velo-v1.13-win64-portable.zip`、轻量更新包 `Velo-v1.13-win64-app.zip` 及对应的 `.sha256` 校验文件。
 
 ## Windows 启动缓慢或硬件自检耗时过长
 
@@ -120,10 +121,10 @@ py build.py --zip
 3. 点击 **「完整性校验」**：按需对 `bin/ffmpeg.exe` 与 `bin/ffprobe.exe` 执行独立流式 SHA-256 校验，比对随包只读出厂清单或本机应用内更新受信任记录。
 
 ### 3. 如何确认官方来源与核验发布包 SHA-256
-- 请仅从官方仓库 [GitHub Releases](https://github.com/UFiie/ffmpeg-video-compressor/releases) 下载便携压缩包与对应的 `.sha256` 伴随文件。
+- 请仅从官方仓库 [GitHub Releases](https://github.com/UFiie/Velo/releases) 下载便携压缩包与对应的 `.sha256` 伴随文件。
 - 可在 PowerShell 中手动核验下载包 SHA-256：
   ```powershell
-  Get-FileHash .\VideoCompressor-v1.12-win64-portable.zip -Algorithm SHA256
+  Get-FileHash .\Velo-v1.13-win64-portable.zip -Algorithm SHA256
   ```
   将输出的哈希值与 Release 页面提供的 `.sha256` 文件或 GitHub Asset Digest 逐字比对。
 

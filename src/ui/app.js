@@ -1508,7 +1508,7 @@
 
     const titleVer = $("app-title-version");
     if (titleVer) titleVer.textContent = tag;
-    document.title = `Video Compressor ${tag} — 硬件加速视频精准压制`;
+    document.title = `Velo ${tag} — 硬件加速视频精准压制`;
 
     const infoVer = $("info-app-ver");
     if (infoVer) infoVer.textContent = tag;
@@ -2974,7 +2974,7 @@
     // GitHub 按钮
     $("github-link").addEventListener("click", async (event) => {
       event.preventDefault();
-      const url = "https://github.com/UFiie/ffmpeg-video-compressor";
+      const url = "https://github.com/UFiie/Velo";
       try {
         await getApi().open_external_url(url);
       } catch (_) {
@@ -3476,7 +3476,7 @@
       const url =
         (state.appUpdateCheck && state.appUpdateCheck.release_url) ||
         (state.appInfo && state.appInfo.releases_url) ||
-        "https://github.com/UFiie/ffmpeg-video-compressor/releases";
+        "https://github.com/UFiie/Velo/releases";
       await getApi().open_external_url(url);
     });
     $("btn-app-check").addEventListener("click", runAppUpdateCheck);

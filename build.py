@@ -189,7 +189,7 @@ def _create_portable_zip(app_dir: Path, zip_path: Path, exclude_bin: bool = Fals
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="构建 VideoCompressor Windows 绿色便携版")
+    parser = argparse.ArgumentParser(description="构建 Velo Windows 绿色便携版")
     parser.add_argument("--version", type=str, default=APP_VERSION, help=f"发布版本号（默认 {APP_VERSION}）")
     parser.add_argument("--no-bundle-ffmpeg", action="store_true", help="不自动复制 ffmpeg.exe/ffprobe.exe 到发布包 bin/ 目录")
     parser.add_argument("--zip", action="store_true", help="打包完成后生成完整便携版 .zip 及不含 bin/ 的轻量更新包 -app.zip")

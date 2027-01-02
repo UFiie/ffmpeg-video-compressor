@@ -143,7 +143,7 @@ def _validate_payload_root(payload_root: Path) -> tuple[bool, str]:
 
 
 def _locate_payload_root(extracted_dir: Path) -> Path | None:
-    """兼容两种 zip 结构：直接平铺 VideoCompressor.exe 或外包一层 VideoCompressor/ 目录。"""
+    """兼容两种 zip 结构：直接平铺 Velo.exe 或外包一层 Velo/ 目录。"""
     if (extracted_dir / f"{APP_NAME}.exe").is_file():
         return extracted_dir
     for child in extracted_dir.iterdir():
@@ -690,7 +690,7 @@ try {
     [System.Windows.Forms.Application]::EnableVisualStyles()
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = "Video Compressor 更新"
+    $form.Text = "Velo 更新"
     $form.Size = New-Object System.Drawing.Size(440, 185)
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
     $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
@@ -708,7 +708,7 @@ try {
     })
 
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = "正在更新 Video Compressor ($FromVersion -> $ToVersion)"
+    $lblTitle.Text = "正在更新 Velo ($FromVersion -> $ToVersion)"
     $lblTitle.Location = New-Object System.Drawing.Point(20, 18)
     $lblTitle.Size = New-Object System.Drawing.Size(390, 24)
     $lblTitle.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 10.5, [System.Drawing.FontStyle]::Bold)

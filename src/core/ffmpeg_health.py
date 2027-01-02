@@ -57,12 +57,12 @@ def get_manifest_path() -> Path:
 
 
 def get_local_trust_store_path() -> Path:
-    """返回本机当前 Windows 用户隔离目录（%LOCALAPPDATA%\\VideoCompressor\\trusted_ffmpeg_records.json）。"""
+    """返回本机当前 Windows 用户隔离目录（%LOCALAPPDATA%\\Velo\\trusted_ffmpeg_records.json）。"""
     if os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
-            return Path(local_app_data) / "VideoCompressor" / "trusted_ffmpeg_records.json"
-    return Path.home() / ".local" / "share" / "VideoCompressor" / "trusted_ffmpeg_records.json"
+            return Path(local_app_data) / "Velo" / "trusted_ffmpeg_records.json"
+    return Path.home() / ".local" / "share" / "Velo" / "trusted_ffmpeg_records.json"
 
 
 def compute_file_sha256(path: Path) -> tuple[str, int, float]:
