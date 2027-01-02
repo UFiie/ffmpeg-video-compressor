@@ -30,6 +30,7 @@ release/
 # Bundled large binaries (keep bin/README.txt / bin/README.md)
 bin/*.exe
 bin/*.dll
+bin/backup/
 
 # Runtime config, logs & env files
 config.json

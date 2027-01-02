@@ -1,92 +1,49 @@
-# Video Compressor (v1.9)
+# Velo (v1.14)
+
+**简体中文** | [English](README.en.md)
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+[![Release](https://img.shields.io/github/v/release/UFiie/Velo?label=Release)](https://github.com/UFiie/Velo/releases)
 
-一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如 1 小时 10GB+ 录屏/素材）**精准压制到指定目标体积**（如 2–3 GB）的痛点。
+**Velo** 是一款面向 Windows 的**绿色便携硬件加速视频精准压制工具**，基于 **FFmpeg + PyWebView** 构建，专注解决大体积视频（如录屏、素材）**按目标体积或码率精准压制**的痛点。
 
-![Video Compressor v1.9 主界面](docs/screenshot.png)
+![Velo 主界面](docs/screenshot.png)
 
 ## 核心特性
 
-- **多品牌硬件编码自动适配（0.1s 并发自检）**
-  - 不依赖注册表/WMI 猜显卡型号，直接并发执行 0.1 秒虚拟帧实测，自动识别本机可用的 **NVIDIA NVENC**、**AMD AMF**、**Intel QSV** 及 CPU 兜底编码器（`libx265` / `libx264`）。
-  - 同时实测各阵营硬件缩放滤镜（`scale_cuda` / `scale_qsv` / `vpp_qsv` / `vpp_amf`）以及 **AV1 B 帧能力**（`av1_amf` 的 `-max_b_frames 3 -bf 2`、`av1_nvenc` 的 `-bf 3`，v1.6 新增），仅在确认支持的架构上自动注入，不支持的设备（如 RDNA 3 核显）自动省略防报错；全部能力按主机名（`hostname`）缓存至同级 `config.json`。
-- **精准控体积码率反推**
-  - 根据视频时长、目标体积与音轨码率自动反推视频目标码率，实测体积误差稳定在 **+0% ~ -6%** 区间。
-  - **智能音频策略**：原音轨为 AAC / Opus 且码率 ≤ 256 kbps 时直接无损 `-c:a copy`，否则自动转码 AAC 192k；支持手动选择无损复制、`AAC 192k`、`AAC 128k` 及面向会议/课程录屏的 **`AAC 64k（语音/录屏，单声道）`**（v1.8 新增）。
-  - 内置低码率预警（`< 500 kbps`）、目标体积校验，以及画质优先模式下的**低码率片源/近无损档位事前膨胀预警**与音频升码率提示（v1.8 新增）。
-- **全硬件解码 + 缩放 / 直通零拷贝管线（v1.3 升级）**
-  - 支持 `NVENC (cuda + scale_cuda)`、`QSV (qsv + scale_qsv / vpp_qsv)`、`AMF (amf / d3d11va + vpp_amf)` 全硬件零拷贝链路，无论是否缩放分辨率均默认走全硬件解码零拷贝直通，显著降低 CPU 占用并进一步提速。
-  - **智能竖屏兼容 & 只降不升**：结合 `rotation` 旋转元数据按短边计算精确偶数分辨率（如竖屏 `2160×3840` 限 1080p 自动输出 `1080×1920`）；原视频短边已小于等于目标值时自动跳过缩放。
-  - **异常片源无缝回退**：遇到冷门编码或 10-bit 4:2:2 等硬件管线不支持的片源时，自动无缝回退为软件缩放（Lanczos）+ 硬件编码重试。
-- **现代暗色桌面交互、自适应多任务并发与引擎自管理（v1.9 升级）**
-  - **全新应用图标与顶部 GitHub 快捷入口（v1.9 新增）**：采用全新透明底多尺寸图标（覆盖 `.exe` / 任务栏 / 窗口标题栏 / 界面 Logo）；移除底部 GitHub 链接整行，在左上角版本号右侧新增与界面配色统一的 GitHub 描边按钮，点击直接用浏览器打开仓库首页。
-  - **目标体积模式「压制速度 / 画质精细度」滑块优化（v1.9 升级）**：将容易误解的五档下拉框改为五档滑块条，文案调整为直观的「极速 · 画质较糙 / 偏快 · 略降画质 / 均衡 · 推荐 / 精细 · 耗时较长 / 极致 · 耗时最长」，并实时提示对画质与耗时的影响。
-  - **CPU 2-pass 与自定义命令增强（v1.9 修复/升级）**：支持自定义微调 2-pass 两行 FFmpeg 命令并同步预览双行命令；修复 `-x264-params` / `-x265-params` 参数分隔符为冒号 `:`；优化 2-pass 第一遍进度 ETA 显示与子进程管道关闭清理。
-  - **压制体积膨胀防护与一键清理（v1.8 新增）**：压制进行中实时比对已生成体积并高亮超原体积状态；完成后若输出反而大于原视频，自动弹出警告、高亮膨胀比例，并支持经轻量确认一键将膨胀输出文件移入 Windows 回收站（严格保护原视频）。
-  - **CPU 软编精细化控制（AVX-512 & CPU 亲和性）**：使用 CPU 软件编码时支持 AVX-512 指令集开关、逻辑 CPU 亲和性绑定（支持混合架构 P/E 核一键选择与 `libx265` 掩码持续约束），并修复 AVX-512 复选框默认状态判断。
-  - **应用内 FFmpeg 手动检查更新与一键回滚（v1.7 新增）**：启动不自动联网；点击顶部 FFmpeg 版本徽章可手动查询 gyan.dev 最新正式版，流式下载并校验 SHA-256 与 `-version` 预检后安全替换，自动备份旧版至 `bin/backup/` 并重测硬件，兼容异常可一键秒级回滚。
-  - **Windows MotW 锁定双保险修复（v1.7 新增）**：便携包内置 `VideoCompressor.exe.config`（`loadFromRemoteSources`）+ 启动前静默清理 `_internal` 下 `.dll` 的 `Zone.Identifier` 标记，彻底解决浏览器下载解压后 `.NET` 拒绝加载 `Python.Runtime.dll` 的问题。
-  - 支持全窗口原生拖拽导入（直接读取 `pywebviewFullPath`，不触发浏览器内存复制）与多文件批量队列；支持 **「应用到全部 / 仅当前视频」** 全局默认 + 单任务独立参数覆盖（编码器全队共用）。
-  - **自适应 / 可选多任务并发（v1.6 新增）**：队列工具栏支持 `自动 / 1 / 2 / 3` 并发模式切换（默认 `自动`：全硬件管线保持 1 路避免争抢编码引擎，高核数 CPU 处理 1080p 软缩/软编时自动提升至 2 路）；并发启动初期若遇显存/会话上限异常退出，自动降级为单任务顺序压制并重新排队；支持单任务精准取消且互不干扰。
-  - 一体化「压制前后对照设置表」实时预览原视频与预计压制后参数，支持 `.mp4` / `.mkv` 输出封装与 `2160p / 1440p / 1080p / 720p`、`60 / 30 / 24 fps` 快捷档位。
-  - 实时展示进度条、编码倍速、ETA 预计剩余时间与已生成体积；支持单任务取消、全部中止及关闭窗口自动清理子进程，杜绝残留 `ffmpeg.exe`。
-  - 底部提供可折叠 FFmpeg 命令行实时预览，支持一键复制与开启「手动微调命令」后直接执行。
-
-## 实测参考数据（Intel Core 5 220H / Xe-LP）
-
-| 测试场景 | 管线模式 | 输出分辨率 | 目标 / 实际体积 | 编码倍速 |
-| --- | --- | --- | --- | --- |
-| 1080p 常规压制（15s） | `hevc_qsv` 目标体积模式 | `1920×1080` | 10.00 MB / 9.88 MB (**-1.20%**) | **2.85x** |
-| 4K → 1080p 缩放压制（5s） | 全硬件零拷贝 (`scale_qsv`) | `1920×1080` | 4.00 MB / 3.88 MB (**-3.00%**) | **2.03x** (+41% vs 软缩 1.44x) |
-| 竖屏 4K → 1080p（5s） | 全硬件零拷贝 (`scale_qsv`) | `1080×1920` | 4.00 MB / 3.91 MB | **1.95x** |
-
-## 目录结构
-
-```text
-video-compressor/
-├── bin/                    # 放置便携版 ffmpeg.exe / ffprobe.exe（为空时自动回退系统 PATH）
-├── docs/
-│   └── screenshot.png      # 软件界面截图
-├── src/
-│   ├── main.py             # PyWebView 桌面入口、原生文件拖放与退出清理
-│   ├── api/
-│   │   └── bridge.py       # 前后端桥接 API 与后台队列调度引擎
-│   ├── core/
-│   │   ├── hardware.py     # 并发硬件编码器 & 硬件缩放探测与按主机名缓存
-│   │   ├── probe.py        # ffprobe 视频元数据与旋转方向解析
-│   │   ├── planner.py      # 目标体积码率反推、智能分辨率计算与全硬件管线拼装
-│   │   ├── runner.py       # FFmpeg 子进程管理、进度流解析、失败回退与安全中止
-│   │   └── updater.py      # 应用内 FFmpeg 手动检查更新、SHA-256 校验与一键回滚
-│   └── ui/                 # 纯 HTML5 / CSS3 / Vanilla JS 暗色极简前端（零 CDN 依赖）
-├── build.py                # PyInstaller --onedir --noconsole 绿色便携版一键打包脚本
-├── test_stage1.py          # 核心后端命令行端到端验证脚本
-└── requirements.txt
-```
+- **多品牌 GPU 硬件编码自动适配**：启动时后台异步并发实测可用编码器，自动识别 **NVIDIA NVENC**、**AMD AMF**、**Intel QSV** 及 CPU 兜底（`libx265` / `libx264`）。
+- **全硬件零拷贝缩放与直通管线**：自动匹配硬件解码与缩放滤镜，兼容竖屏旋转元数据与“只降不升”规则，异常片源自动回退软缩重试。
+- **目标体积 / 码率双滑条精准压制**：1%～100% 双向反算视频码率，默认作用于当前选中视频，支持一键按比例应用到整个队列。
+- **智能音频策略与膨胀防护**：按音轨码率自动决定无损复制或转码，压制后若体积大于原视频自动预警并支持一键移入回收站。
+- **自适应多任务并发与 CPU 精细控制**：支持 `自动 / 1 / 2 / 3` 并发模式与异常自动降级；软编支持 AVX-512 开关、P/E 核亲和性及 2-pass 微调。
+- **Liquid Glass 双主题与桌面体验**：提供冰蓝浅色 / 深色磨砂无边框界面、系统托盘后台压制、单实例互斥唤醒与智能防覆盖文件命名。
+- **内建自更新与健康诊断**：支持手动检查更新 **Velo** 与 **FFmpeg**（严格 SHA-256 校验、一键回滚），提供启动耗时诊断与 MotW 标记安全解除。
+- **可折叠命令预览**：实时展示 FFmpeg 命令行，支持一键复制与手动微调后直接执行。
 
 ## 快速开始
 
-### 1. 环境准备（源码运行）
-- Windows 10 / 11 (x64)
-- Python 3.11+
-- 系统 PATH 已配置 `ffmpeg` / `ffprobe`，或将 `ffmpeg.exe` 与 `ffprobe.exe` 放入项目 `bin/` 目录
+### 普通用户（推荐）
+
+前往 [GitHub Releases](https://github.com/UFiie/Velo/releases) 下载最新便携压缩包 `Velo-*-win64-portable.zip`，解压后直接运行 `Velo.exe`（可对照同名 `.sha256` 文件核验完整性）。
+
+### 源码运行与打包
 
 ```powershell
+# 安装依赖并启动（需系统 PATH 已有 ffmpeg/ffprobe 或放入 bin/）
 py -m pip install -r requirements.txt
 py -m src.main
-```
 
-### 2. 命令行端到端自测
-```powershell
-py test_stage1.py [可选本地视频路径] [--target-mb 10]
-```
-
-### 3. 打包 Windows 绿色便携版
-```powershell
+# 打包绿色便携版与更新包
 py -m pip install pyinstaller
 py build.py --zip
 ```
-打包完成后会在 `dist/VideoCompressor/` 生成绿色便携目录，并在 `dist/` 生成 `VideoCompressor-v1.9-win64-portable.zip`。
+
+## 文档
+
+- [进阶功能与实测参考](docs/guide.md) — 硬件管线、音频策略、并发控制、更新回滚与性能基准
+- [启动诊断与常见问题](docs/troubleshooting.md) — 启动缓慢排查、SHA-256 校验、MotW 解除与硬件重测
+- [源码开发与打包指南](docs/development.md) — 最新目录结构、自动化测试、构建产物与调试开关
+- [更新日志](CHANGELOG.md) — 版本变更记录（后续持续维护）
 
 ## 开源协议 (License)
 

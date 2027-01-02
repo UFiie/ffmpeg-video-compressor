@@ -3,15 +3,27 @@
 SPDX-License-Identifier: LicenseRef-MITNC-1.1
 Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 -->
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Compressor v1.9 — 硬件加速视频精准压制</title>
+  <title>Velo v1.14 — 硬件加速视频精准压制</title>
   <link rel="icon" type="image/png" href="app_icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <!-- 无边框窗口 8 方向透明缩放热区（最大化或原生标题栏模式下自动隐藏） -->
+  <div class="win-resize-handles" id="win-resize-handles" aria-hidden="true">
+    <div class="resize-handle resize-n" data-edge="n"></div>
+    <div class="resize-handle resize-s" data-edge="s"></div>
+    <div class="resize-handle resize-e" data-edge="e"></div>
+    <div class="resize-handle resize-w" data-edge="w"></div>
+    <div class="resize-handle resize-nw" data-edge="nw"></div>
+    <div class="resize-handle resize-ne" data-edge="ne"></div>
+    <div class="resize-handle resize-sw" data-edge="sw"></div>
+    <div class="resize-handle resize-se" data-edge="se"></div>
+  </div>
+
   <!-- 全窗口拖放高亮遮罩 -->
   <div id="drop-overlay" class="drop-overlay hidden">
     <div class="drop-overlay-box">
@@ -24,45 +36,80 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
     </div>
   </div>
 
-  <!-- 顶部 Toast 通知 -->
+  <!-- 顶部 Toast 通知容器 -->
   <div id="toast-container" class="toast-container"></div>
 
   <!-- FFmpeg 版本与更新管理弹窗 -->
   <div id="ffmpeg-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ffmpeg-modal-title">
-    <div class="modal-card">
+    <div class="modal-card modal-card-wide">
       <div class="modal-header">
         <h3 class="modal-title" id="ffmpeg-modal-title">FFmpeg 引擎管理</h3>
-        <button type="button" class="icon-btn" id="btn-close-ffmpeg-modal" title="关闭">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <button type="button" class="circle-icon-btn" id="btn-close-ffmpeg-modal" title="关闭">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
 
       <div class="modal-body">
-        <div class="ffmpeg-info-grid">
-          <div class="ffmpeg-info-row">
-            <span class="ffmpeg-info-label">当前版本</span>
-            <span class="ffmpeg-info-val">
+        <div class="modal-info-grid">
+          <div class="modal-info-row">
+            <span class="modal-info-label">当前版本</span>
+            <span class="modal-info-val tabular">
               <strong id="ff-cur-version">--</strong>
               <span class="mini-pill mini-pill-sw" id="ff-source-pill">--</span>
             </span>
           </div>
-          <div class="ffmpeg-info-row">
-            <span class="ffmpeg-info-label">最新正式版</span>
-            <span class="ffmpeg-info-val" id="ff-latest-version">未检查（纯手动触发）</span>
+          <div class="modal-info-row">
+            <span class="modal-info-label">最新正式版</span>
+            <span class="modal-info-val tabular" id="ff-latest-version">未检查（纯手动触发）</span>
           </div>
-          <div class="ffmpeg-info-row">
-            <span class="ffmpeg-info-label">引擎路径</span>
-            <span class="ffmpeg-info-path" id="ff-bin-path" title="">--</span>
+          <div class="modal-info-row">
+            <span class="modal-info-label">引擎路径</span>
+            <span class="modal-info-path" id="ff-bin-path" title="">--</span>
           </div>
         </div>
 
-        <div id="ff-status-banner" class="ff-status-banner hidden"></div>
-
-        <div id="ff-progress-box" class="ff-progress-box hidden">
-          <div class="progress-track">
-            <div class="progress-fill" id="ff-progress-fill" style="width: 0%"></div>
+        <!-- 健康状态、按需 SHA-256 校验与启动耗时诊断 -->
+        <div class="ff-health-box" id="ff-health-box">
+          <div class="ff-health-head">
+            <span class="ff-health-title">健康状态与启动诊断</span>
+            <div class="ff-health-actions">
+              <button type="button" id="btn-ff-verify" class="glass-btn btn-xs-pad">完整性校验</button>
+              <button type="button" id="btn-ff-diagnose" class="glass-btn btn-xs-pad">启动诊断</button>
+            </div>
           </div>
-          <div class="progress-stats">
+
+          <div class="ff-health-rows">
+            <div class="modal-info-row">
+              <span class="modal-info-label">启动耗时</span>
+              <span class="modal-info-val tabular" id="ff-health-latency">--</span>
+            </div>
+            <div class="modal-info-row">
+              <span class="modal-info-label">Windows 标记</span>
+              <span class="modal-info-val" id="ff-health-motw">未检测</span>
+            </div>
+            <div class="modal-info-row">
+              <span class="modal-info-label">完整性校验</span>
+              <span class="modal-info-val" id="ff-health-integrity">未校验（按需触发）</span>
+            </div>
+          </div>
+
+          <div class="ff-unblock-row hidden" id="ff-unblock-row">
+            <div class="ff-unblock-note" id="ff-unblock-note">
+              检测到便携目录 bin/ 下的 FFmpeg 文件带有 Windows 互联网下载标记（MotW）。解除前将先执行独立 SHA-256 校验，且仅作用于上述两个文件。
+            </div>
+            <button type="button" id="btn-ff-unblock" class="glass-btn btn-xs-pad">校验并解除标记</button>
+          </div>
+
+          <div class="ff-diag-notes hidden" id="ff-diag-notes"></div>
+        </div>
+
+        <div id="ff-status-banner" class="modal-status-banner hidden"></div>
+
+        <div id="ff-progress-box" class="modal-progress-box hidden">
+          <div class="qi-progress-track">
+            <div class="qi-progress-fill" id="ff-progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="qi-progress-info tabular">
             <span id="ff-progress-msg">准备中...</span>
             <span id="ff-progress-pct">0%</span>
           </div>
@@ -71,13 +118,13 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
       <div class="modal-footer">
         <div class="modal-footer-left">
-          <button type="button" id="btn-ff-open-page" class="btn btn-ghost btn-sm">浏览器下载页</button>
-          <button type="button" id="btn-ff-rollback" class="btn btn-ghost btn-sm hidden">回滚至上一版本</button>
+          <button type="button" id="btn-ff-open-page" class="glass-btn">浏览器下载页</button>
+          <button type="button" id="btn-ff-rollback" class="glass-btn hidden">回滚至上一版本</button>
         </div>
         <div class="modal-footer-right">
-          <button type="button" id="btn-ff-check" class="btn btn-secondary btn-sm">检查更新</button>
-          <button type="button" id="btn-ff-update" class="btn btn-primary btn-sm hidden">下载并更新</button>
-          <button type="button" id="btn-ff-cancel" class="btn btn-danger btn-sm hidden">取消下载</button>
+          <button type="button" id="btn-ff-check" class="glass-btn">检查更新</button>
+          <button type="button" id="btn-ff-update" class="cta-blue-btn hidden">下载并更新</button>
+          <button type="button" id="btn-ff-cancel" class="cta-blue-btn stopping hidden">取消下载</button>
         </div>
       </div>
     </div>
@@ -88,28 +135,28 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
         <h3 class="modal-title" id="app-update-modal-title">应用版本与更新</h3>
-        <button type="button" class="icon-btn" id="btn-close-app-update-modal" title="关闭">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <button type="button" class="circle-icon-btn" id="btn-close-app-update-modal" title="关闭">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
 
       <div class="modal-body">
-        <div class="ffmpeg-info-grid">
-          <div class="ffmpeg-info-row">
-            <span class="ffmpeg-info-label">当前版本</span>
-            <span class="ffmpeg-info-val">
-              <strong id="app-cur-version">v1.9</strong>
+        <div class="modal-info-grid">
+          <div class="modal-info-row">
+            <span class="modal-info-label">当前版本</span>
+            <span class="modal-info-val tabular">
+              <strong id="app-cur-version">v1.14</strong>
               <span class="mini-pill mini-pill-hw" id="app-mode-pill">便携版</span>
             </span>
           </div>
-          <div class="ffmpeg-info-row">
-            <span class="ffmpeg-info-label">最新版本</span>
-            <span class="ffmpeg-info-val" id="app-latest-version">未检查（纯手动触发）</span>
+          <div class="modal-info-row">
+            <span class="modal-info-label">最新版本</span>
+            <span class="modal-info-val tabular" id="app-latest-version">未检查（纯手动触发）</span>
           </div>
-          <div class="ffmpeg-info-row hidden" id="app-asset-row">
-            <span class="ffmpeg-info-label">更新包</span>
-            <span class="ffmpeg-info-val">
-              <span class="ffmpeg-info-path" id="app-asset-info" title="">--</span>
+          <div class="modal-info-row hidden" id="app-asset-row">
+            <span class="modal-info-label">更新包</span>
+            <span class="modal-info-val">
+              <span class="modal-info-path" id="app-asset-info" title="">--</span>
               <span class="mini-pill mini-pill-hw hidden" id="app-pkg-pill">轻量包</span>
             </span>
           </div>
@@ -120,13 +167,13 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div id="app-release-notes" class="app-notes-box"></div>
         </div>
 
-        <div id="app-status-banner" class="ff-status-banner hidden"></div>
+        <div id="app-status-banner" class="modal-status-banner hidden"></div>
 
-        <div id="app-progress-box" class="ff-progress-box hidden">
-          <div class="progress-track">
-            <div class="progress-fill" id="app-progress-fill" style="width: 0%"></div>
+        <div id="app-progress-box" class="modal-progress-box hidden">
+          <div class="qi-progress-track">
+            <div class="qi-progress-fill" id="app-progress-fill" style="width: 0%"></div>
           </div>
-          <div class="progress-stats">
+          <div class="qi-progress-info tabular">
             <span id="app-progress-msg">准备中...</span>
             <span id="app-progress-pct">0%</span>
           </div>
@@ -135,26 +182,26 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
       <div class="modal-footer">
         <div class="modal-footer-left">
-          <button type="button" id="btn-app-open-page" class="btn btn-ghost btn-sm">浏览器下载页</button>
+          <button type="button" id="btn-app-open-page" class="glass-btn">浏览器下载页</button>
         </div>
         <div class="modal-footer-right">
-          <button type="button" id="btn-app-check" class="btn btn-secondary btn-sm">检查更新</button>
-          <button type="button" id="btn-app-download" class="btn btn-primary btn-sm hidden">下载更新</button>
-          <button type="button" id="btn-app-cancel" class="btn btn-danger btn-sm hidden">取消下载</button>
-          <button type="button" id="btn-app-later" class="btn btn-ghost btn-sm hidden">稍后更新</button>
-          <button type="button" id="btn-app-restart" class="btn btn-success btn-sm hidden">立即重启并更新</button>
+          <button type="button" id="btn-app-check" class="glass-btn">检查更新</button>
+          <button type="button" id="btn-app-download" class="cta-blue-btn hidden">下载更新</button>
+          <button type="button" id="btn-app-cancel" class="cta-blue-btn stopping hidden">取消下载</button>
+          <button type="button" id="btn-app-later" class="glass-btn hidden">稍后更新</button>
+          <button type="button" id="btn-app-restart" class="cta-green-btn hidden">立即重启并更新</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- 删除膨胀输出文件轻量确认弹窗 -->
+  <!-- 删除膨胀输出文件确认弹窗 -->
   <div id="confirm-delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-delete-title">
     <div class="modal-card modal-card-compact">
       <div class="modal-header">
         <h3 class="modal-title" id="confirm-delete-title">移入回收站</h3>
-        <button type="button" class="icon-btn" id="btn-close-delete-modal" title="关闭">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <button type="button" class="circle-icon-btn" id="btn-close-delete-modal" title="关闭">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -164,465 +211,733 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
       <div class="modal-footer">
         <div class="modal-footer-left"></div>
         <div class="modal-footer-right">
-          <button type="button" id="btn-cancel-delete-modal" class="btn btn-ghost btn-sm">取消</button>
-          <button type="button" id="btn-confirm-delete-output" class="btn btn-danger btn-sm">移入回收站</button>
+          <button type="button" id="btn-cancel-delete-modal" class="glass-btn">取消</button>
+          <button type="button" id="btn-confirm-delete-output" class="cta-blue-btn stopping">移入回收站</button>
         </div>
       </div>
     </div>
   </div>
 
+  <!-- 主桌面窗口（100vw × 100vh 全铺，无外部留白） -->
   <div class="app-shell">
-    <!-- 1. 顶部状态栏 -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-logo" aria-hidden="true">
-          <img src="app_icon.png" alt="" class="brand-logo-img" />
-        </div>
-        <div>
-          <div class="brand-name">
-            <span>Video Compressor</span>
-            <button type="button" class="meta-chip meta-chip-btn" id="btn-app-update-modal" title="检查应用版本更新">v1.9</button>
-            <button
-              type="button"
-              id="github-link"
-              class="github-btn"
-              title="在浏览器中打开 GitHub 仓库：https://github.com/UFiie/ffmpeg-video-compressor"
-              aria-label="在浏览器中打开 GitHub 仓库"
-            >
-              <svg class="github-btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
-              </svg>
-              <span>GitHub</span>
-              <svg class="github-btn-ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                <path d="M15 3h6v6" />
-                <path d="M10 14 21 3" />
-              </svg>
-            </button>
+    <!-- 1. 无边框一体化顶部标题栏 (54px) -->
+    <header class="titlebar" id="titlebar">
+      <div class="titlebar-left">
+        <div class="brand-drag-area" id="brand-drag-area" title="按住拖动窗口，双击最大化/还原">
+          <div class="app-icon" aria-hidden="true">
+            <img src="app_icon.png" alt="" class="app-icon-img" />
           </div>
-          <div class="brand-meta">
-            <span class="meta-chip" id="hostname-badge">检测主机中...</span>
-            <span class="meta-chip meta-chip-subtle" id="probe-time-badge">--</span>
-            <button type="button" class="meta-chip meta-chip-btn" id="btn-ffmpeg-modal" title="查看 FFmpeg 版本、手动检查更新或回滚">FFmpeg --</button>
+          <span class="app-name">Velo <span class="tabular" id="app-title-version">v1.14</span></span>
+        </div>
+
+        <button
+          type="button"
+          class="pill-link-btn"
+          id="github-link"
+          title="在浏览器中打开 GitHub 仓库：https://github.com/UFiie/Velo"
+          aria-label="在浏览器中打开 GitHub 仓库"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/>
+          </svg>
+          <span>GitHub ↗</span>
+        </button>
+
+        <button type="button" class="circle-icon-btn" id="btn-settings-popover" title="偏好设置" aria-label="偏好设置">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+
+        <button type="button" class="circle-icon-btn" id="btn-info-popover" title="设备与版本信息" aria-label="设备与版本信息">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="8" x2="12" y2="12.5"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span class="notify-dot hidden" id="info-update-dot" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <!-- 中间空白拖拽热区 -->
+      <div class="titlebar-drag-spacer" id="titlebar-drag-spacer" title="按住拖动窗口，双击最大化/还原"></div>
+
+      <div class="titlebar-right">
+        <label for="encoder-select" class="tb-label">硬件编码器</label>
+        <div class="glass-select-wrap">
+          <select id="encoder-select" class="glass-select pill encoder-select" aria-label="硬件编码器"></select>
+          <span class="glass-select-chevron" aria-hidden="true">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </span>
+        </div>
+
+        <div class="pill-seg" id="codec-pills" title="按编码格式快速切换可用编码器">
+          <button type="button" class="pill-seg-btn codec-pill" data-codec="hevc">HEVC</button>
+          <button type="button" class="pill-seg-btn codec-pill" data-codec="av1">AV1</button>
+          <button type="button" class="pill-seg-btn codec-pill" data-codec="h264">H.264</button>
+        </div>
+
+        <div class="win-controls" id="win-controls" aria-label="窗口控制">
+          <button type="button" class="win-btn" id="btn-win-min" title="最小化" aria-label="最小化">
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="1" y1="6" x2="11" y2="6"/></svg>
+          </button>
+          <button type="button" class="win-btn" id="btn-win-max" title="最大化" aria-label="最大化">
+            <svg id="win-max-icon" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="1.5" y="1.5" width="9" height="9" rx="1.2"/></svg>
+          </button>
+          <button type="button" class="win-btn close" id="btn-win-close" title="关闭" aria-label="关闭">
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 偏好设置悬浮气泡 -->
+      <div class="popover" id="settings-popover" role="dialog" aria-label="偏好设置">
+        <div class="popover-title">偏好设置</div>
+
+        <div class="pop-row">
+          <span class="pop-label">外观主题</span>
+          <div class="pill-seg" id="theme-seg">
+            <button type="button" class="pill-seg-btn active" data-theme-val="light">冰蓝浅色</button>
+            <button type="button" class="pill-seg-btn" data-theme-val="dark">深色磨砂</button>
+          </div>
+        </div>
+
+        <div class="pop-row pop-row-col">
+          <span class="pop-label">关闭按钮行为</span>
+          <div class="pill-seg pill-seg-full" id="close-action-seg">
+            <button type="button" class="pill-seg-btn active" data-close-action="ask">每次询问</button>
+            <button type="button" class="pill-seg-btn" data-close-action="tray">最小化到托盘</button>
+            <button type="button" class="pill-seg-btn" data-close-action="exit">退出软件</button>
+          </div>
+        </div>
+
+        <div class="pop-row pop-row-col">
+          <span class="pop-label">全局输出目录</span>
+          <div class="pop-dir-row">
+            <span id="output-dir-display" class="pop-dir-display" title="默认与源文件同目录">默认与源文件同目录</span>
+            <button type="button" class="glass-btn btn-xs-pad" id="btn-pick-dir">选择</button>
+            <button type="button" class="glass-btn btn-xs-pad" id="btn-reset-dir" title="恢复与源文件同目录">重置</button>
           </div>
         </div>
       </div>
 
-      <div class="hw-controls">
-        <div class="control-inline">
-          <label for="encoder-select" class="inline-label">硬件编码器</label>
-          <select id="encoder-select" class="select-input encoder-select"></select>
+      <!-- 信息悬浮气泡（严格仅展示以下三项） -->
+      <div class="popover info-anchor" id="info-popover" role="dialog" aria-label="设备与版本信息">
+        <div class="pop-item-row">
+          <div class="pop-item-left">
+            <span class="pop-item-title">检测设备</span>
+            <span class="pop-item-val" id="info-device-val">检测主机中...</span>
+          </div>
+          <button type="button" class="pop-check-btn" id="btn-redetect">
+            <svg class="redetect-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+              <path d="M21 3v5h-5"/>
+            </svg>
+            <span class="redetect-label">重新检测</span>
+          </button>
         </div>
 
-        <div class="codec-pill-group" id="codec-pills" title="按编码格式快速切换可用编码器">
-          <button type="button" class="codec-pill" data-codec="hevc">HEVC</button>
-          <button type="button" class="codec-pill" data-codec="av1">AV1</button>
-          <button type="button" class="codec-pill" data-codec="h264">H.264</button>
+        <div class="pop-item-row">
+          <div class="pop-item-left">
+            <span class="pop-item-title">FFmpeg 内核</span>
+            <span class="pop-item-val tabular" id="info-ffmpeg-val">
+              <span id="info-ffmpeg-ver">--</span>
+              <span class="pop-tag" id="info-ffmpeg-src">--</span>
+            </span>
+          </div>
+          <button type="button" class="pop-check-btn" id="btn-info-check-ffmpeg">更新检测</button>
         </div>
 
-        <button type="button" id="btn-redetect" class="btn btn-ghost">
-          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 12a9 9 0 1 1-2.64-6.36" stroke-linecap="round" />
-            <path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>重新检测</span>
-        </button>
+        <div class="pop-item-row">
+          <div class="pop-item-left">
+            <span class="pop-item-title">版本号</span>
+            <span class="pop-item-val tabular" id="info-app-val">
+              <span id="info-app-ver">v1.14</span>
+              <span class="pop-tag" id="info-app-tag">便携版</span>
+            </span>
+          </div>
+          <button type="button" class="pop-check-btn" id="btn-info-check-app">更新检测</button>
+        </div>
       </div>
     </header>
 
-    <!-- 2. 主体双栏工作区 -->
-    <main class="workspace">
-      <!-- 左侧：文件拖放与任务队列 -->
-      <section class="panel queue-panel">
-        <div class="panel-header">
-          <div class="panel-title-wrap">
-            <h2 class="panel-title">压制队列</h2>
-            <span class="count-badge" id="queue-count">0</span>
-          </div>
-          <div class="panel-actions">
-            <div class="concurrency-wrap" title="压制并发数：自动模式在全硬压时保持 1 路，高核 CPU 软缩 1080p 时自动 2 路；并发受限自动降级为 1">
-              <label for="concurrency-select" class="concurrency-label">并发</label>
-              <select id="concurrency-select" class="select-input concurrency-select" aria-label="并发任务数">
-                <option value="auto">自动</option>
-                <option value="1">1</option>
-                <option value="2">2</option>
-                <option value="3">3</option>
-              </select>
+    <!-- 2. 主体双栏工作区 + 底部命令行栏 -->
+    <div class="workspace-wrap">
+      <main class="main-grid">
+        <!-- 左侧面板：压缩队列 (45%) -->
+        <section class="glass-card queue-card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <h2 class="card-title">压缩队列</h2>
+              <span class="count-badge tabular" id="queue-count">0</span>
             </div>
-            <button type="button" id="btn-add-files" class="btn btn-secondary">
-              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M12 5v14M5 12h14" stroke-linecap="round" />
-              </svg>
-              <span>添加视频</span>
-            </button>
-            <button type="button" id="btn-clear-finished" class="btn btn-ghost">清空已完成</button>
-            <button type="button" id="btn-start-queue" class="btn btn-primary">开始压制</button>
-            <button type="button" id="btn-abort-all" class="btn btn-danger hidden">全部中止</button>
-          </div>
-        </div>
-
-        <div id="queue-empty" class="queue-empty">
-          <div class="empty-drop-card" id="empty-drop-trigger">
-            <svg class="empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-              <rect x="3" y="4" width="18" height="16" rx="3" />
-              <path d="m10 9 5 3-5 3V9Z" fill="currentColor" stroke="none" />
-            </svg>
-            <div class="empty-title">拖拽视频文件到窗口，或点击此处选择文件</div>
-            <div class="empty-desc">支持 MP4 / MKV / MOV / AVI / TS 等常见格式，支持多文件批量队列</div>
-          </div>
-        </div>
-
-        <div id="queue-list" class="queue-list hidden"></div>
-      </section>
-
-      <!-- 右侧：参数配置面板 -->
-      <aside class="panel config-panel" id="config-panel">
-        <div class="panel-header">
-          <h2 class="panel-title">压制参数</h2>
-          <span class="preview-target-tag" id="preview-target-tag">预览基准：1小时 10GB 样本</span>
-        </div>
-
-        <div class="config-body">
-          <!-- 作用范围切换：应用到全部 vs 仅当前选中视频 -->
-          <div class="scope-bar" id="scope-bar">
-            <div class="scope-top-row">
-              <div class="scope-switch" role="tablist" aria-label="参数作用范围">
-                <button type="button" class="scope-btn active" data-scope="global" role="tab">
-                  应用到全部
-                </button>
-                <button type="button" class="scope-btn" data-scope="task" id="btn-scope-task" role="tab" disabled>
-                  仅当前视频
-                </button>
-              </div>
-              <div class="scope-actions">
-                <button type="button" class="btn btn-ghost btn-xs hidden" id="btn-reset-task-opts" title="清除该视频的独立参数，恢复使用全局默认">
-                  恢复全局
-                </button>
-                <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-apply-to-all" title="将当前参数设为全局默认，并同步覆盖所有待压制视频">
-                  同步到全部
-                </button>
-              </div>
-            </div>
-            <div class="scope-hint" id="scope-hint">修改将作为全局默认，作用于所有未单独设置的视频（编码器始终全队共用）</div>
-          </div>
-
-          <!-- 模式切换 Tab -->
-          <div class="segmented-tabs" role="tablist">
-            <button type="button" class="tab-btn active" data-mode="target_size" role="tab">
-              目标体积
-            </button>
-            <button type="button" class="tab-btn" data-mode="quality" role="tab">
-              画质优先
-            </button>
-          </div>
-
-          <!-- 模式 A：目标体积 -->
-          <div id="panel-target-size" class="mode-section">
-            <label class="field-label" for="target-value-input">期望输出体积</label>
-            <div class="size-input-row">
-              <input
-                type="number"
-                id="target-value-input"
-                class="text-input size-number"
-                min="0.1"
-                step="0.1"
-                value="2.5"
-              />
-              <div class="unit-switch">
-                <button type="button" class="unit-btn active" data-unit="GB">GB</button>
-                <button type="button" class="unit-btn" data-unit="MB">MB</button>
-              </div>
-            </div>
-
-            <div class="preset-row">
-              <button type="button" class="preset-chip" data-val="500" data-unit="MB">500 MB</button>
-              <button type="button" class="preset-chip" data-val="1" data-unit="GB">1 GB</button>
-              <button type="button" class="preset-chip" data-val="2" data-unit="GB">2 GB</button>
-              <button type="button" class="preset-chip" data-val="4" data-unit="GB">4 GB</button>
-            </div>
-
-            <div class="field-group">
-              <div class="field-label-row">
-                <label class="field-label" for="encoding-preset-range">压制速度 / 画质精细度</label>
-                <span class="quality-badge" id="encoding-preset-badge">均衡 · 推荐</span>
-              </div>
-              <input
-                type="range"
-                id="encoding-preset-range"
-                class="range-input"
-                min="0"
-                max="4"
-                step="1"
-                value="2"
-                aria-valuetext="均衡 · 推荐"
-              />
-              <div class="range-scale">
-                <span>极速 / 画质糙</span>
-                <span>均衡推荐</span>
-                <span>极致 / 耗时久</span>
-              </div>
-              <div class="calc-hint" id="encoding-preset-hint">体积已固定，速度与画质最均衡（日常推荐）</div>
-            </div>
-
-            <div class="field-group hidden" id="rate-control-wrap">
-              <div class="field-label-row">
-                <label class="field-label" for="rate-control-select">码率控制（仅 CPU 软编）</label>
-                <span class="quality-badge" id="rate-control-badge">动态平均</span>
-              </div>
-              <select id="rate-control-select" class="select-input">
-                <option value="abr_1pass" selected>1-pass ABR（动态平均，推荐）</option>
-                <option value="abr_2pass">2-pass ABR（两遍动态平均）</option>
-                <option value="cbr">CBR（恒定码率）</option>
-              </select>
-              <div class="calc-hint" id="rate-control-hint">按平均码率分配，简单画面省下的比特让给复杂画面</div>
-            </div>
-          </div>
-
-          <!-- 模式 B：画质优先 -->
-          <div id="panel-quality" class="mode-section hidden">
-            <div class="field-label-row">
-              <label class="field-label" for="quality-range">画质值 (Q / CRF)</label>
-              <span class="quality-badge" id="quality-value-label">24 · 均衡推荐</span>
-            </div>
-            <input
-              type="range"
-              id="quality-range"
-              class="range-input"
-              min="14"
-              max="36"
-              step="1"
-              value="24"
-            />
-            <div class="range-scale">
-              <span>近无损/易膨胀 (14)</span>
-              <span>均衡推荐 (24)</span>
-              <span>体积优先 (36)</span>
-            </div>
-          </div>
-
-          <!-- 一体化：原视频 vs 预计压制后（与设置合一） -->
-          <div class="compare-card" id="compare-card">
-            <div class="compare-meta-bar">
-              <div class="compare-meta-item">
-                <span class="compare-meta-label">时长</span>
-                <span class="compare-meta-val" id="cmp-duration">--:--</span>
-              </div>
-              <div class="compare-meta-item compare-container-wrap">
-                <span class="compare-meta-label">封装</span>
-                <span class="compare-meta-val" id="cmp-src-container">MP4</span>
-                <span class="compare-arrow">→</span>
-                <select id="container-select" class="select-input select-compact container-select" aria-label="输出封装格式">
-                  <option value=".mp4">MP4</option>
-                  <option value=".mkv">MKV</option>
+            <div class="queue-toolbar">
+              <span class="toolbar-muted-label" title="压制并发数：自动模式在全硬压时保持 1 路，高核 CPU 软缩 1080p 时自动 2 路；并发受限自动降级为 1">并发</span>
+              <div class="glass-select-wrap">
+                <select id="concurrency-select" class="glass-select compact-select" aria-label="并发任务数">
+                  <option value="auto">自动</option>
+                  <option value="1">1 路</option>
+                  <option value="2">2 路</option>
+                  <option value="3">3 路</option>
                 </select>
+                <span class="glass-select-chevron compact-chevron" aria-hidden="true">
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </span>
+              </div>
+
+              <button type="button" id="btn-add-files" class="glass-btn">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                <span>添加视频</span>
+              </button>
+
+              <button type="button" id="btn-clear-finished" class="glass-btn">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                <span>清空已完成</span>
+              </button>
+
+              <button type="button" id="btn-start-queue" class="cta-blue-btn">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <span>开始压缩</span>
+              </button>
+
+              <button type="button" id="btn-abort-all" class="cta-blue-btn stopping hidden">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                <span>全部中止</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="queue-scroll" id="queue-scroll">
+            <div id="queue-empty" class="queue-empty">
+              <div class="empty-drop-card" id="empty-drop-trigger" role="button" tabindex="0">
+                <div class="empty-icon-wrap" aria-hidden="true">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="4" width="20" height="16" rx="3" />
+                    <polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none" />
+                  </svg>
+                </div>
+                <div class="empty-title">拖放视频文件到窗口，或点击此处选择文件</div>
+                <div class="empty-desc">支持 MP4 / MKV / MOV / AVI / TS 等常见格式，支持多文件批量队列</div>
               </div>
             </div>
 
-            <div class="compare-grid-head">
-              <span>参数</span>
-              <span>原视频</span>
-              <span>压制后（可调）</span>
+            <div id="queue-list" class="queue-list hidden"></div>
+
+            <div class="drop-hint hidden" id="drop-hint" role="button" tabindex="0">
+              拖放更多视频文件到此处，或点击继续添加任务
+            </div>
+          </div>
+
+          <!-- 左侧卡片底部丝绸浅蓝波浪装饰 -->
+          <svg class="wave-backdrop" viewBox="0 0 600 180" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="waveG1" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.32"/>
+                <stop offset="100%" stop-color="#dbeafe" stop-opacity="0.06"/>
+              </linearGradient>
+              <linearGradient id="waveG2" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.22"/>
+                <stop offset="100%" stop-color="#bfdbfe" stop-opacity="0.04"/>
+              </linearGradient>
+            </defs>
+            <path d="M0,75 C110,20 230,150 370,115 C470,90 540,145 600,125 L600,180 L0,180 Z" fill="url(#waveG1)"/>
+            <path d="M0,115 C140,65 250,165 410,130 C500,110 555,155 600,148 L600,180 L0,180 Z" fill="url(#waveG2)"/>
+          </svg>
+        </section>
+
+        <!-- 右侧面板：压缩参数 (55%) -->
+        <aside class="glass-card params-card" id="config-panel">
+          <div class="card-header params-card-header">
+            <h2 class="card-title">压缩参数</h2>
+            <button
+              type="button"
+              id="btn-apply-all"
+              class="target-apply-btn header-apply-btn"
+              disabled
+              title="将当前压缩参数应用到全部待处理视频"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 2H6a2 2 0 0 0-2 2v14"/>
+                <rect x="8" y="6" width="12" height="16" rx="2"/>
+                <path d="M12 11h4M12 15h4"/>
+              </svg>
+              <span class="apply-btn-label">应用到全部</span>
+            </button>
+          </div>
+
+          <div class="params-body">
+            <!-- 主模式切换器 -->
+            <div class="mode-switcher" role="tablist">
+              <button type="button" class="mode-tab tab-btn active" data-mode="target_size" role="tab">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+                <span>体积 / 码率</span>
+              </button>
+              <button type="button" class="mode-tab tab-btn" data-mode="quality" role="tab">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span>画质优先</span>
+              </button>
             </div>
 
-            <div class="compare-rows">
-              <!-- 1. 文件体积 -->
-              <div class="compare-row">
-                <span class="cmp-key">体积</span>
-                <span class="cmp-src" id="cmp-src-size">--</span>
-                <div class="cmp-out">
-                  <div class="cmp-out-inline">
-                    <span class="cmp-val-accent" id="cmp-out-size">--</span>
-                    <span class="delta-chip hidden" id="cmp-size-delta"></span>
+            <!-- 模式 A：体积 / 码率 -->
+            <div class="target-section" id="panel-target-size">
+              <div class="dual-sliders-col">
+                <!-- 滑条 1：期望输出体积 -->
+                <div class="dual-slider-item is-unset is-disabled" id="size-slider-block" data-control="size">
+                  <div class="dual-slider-head">
+                    <div class="dual-slider-left">
+                      <button
+                        type="button"
+                        class="radio-dot-btn"
+                        id="radio-control-size"
+                        role="radio"
+                        aria-checked="false"
+                        aria-label="以期望输出体积为主控"
+                        title="点击切换为按体积比例控制"
+                      >
+                        <span class="radio-dot-ring"><span class="radio-dot-core"></span></span>
+                      </button>
+                      <span class="dual-slider-title" id="label-control-size">期望输出体积</span>
+                      <button
+                        type="button"
+                        class="inline-edit-trigger dual-slider-pct tabular"
+                        id="target-size-pct-btn"
+                        title="点击精确输入体积百分比 (1% ~ 100%)"
+                      >--</button>
+                      <input
+                        type="text"
+                        inputmode="decimal"
+                        class="inline-edit-input inline-edit-pct tabular hidden"
+                        id="target-size-pct-input"
+                        aria-label="输入期望输出体积百分比"
+                      />
+                    </div>
+                    <div class="dual-slider-right">
+                      <button
+                        type="button"
+                        class="inline-edit-trigger dual-slider-val tabular"
+                        id="target-size-val-btn"
+                        title="点击精确输入目标体积（支持 GB / MB）"
+                      >--</button>
+                      <input
+                        type="text"
+                        class="inline-edit-input inline-edit-val tabular hidden"
+                        id="target-size-val-input"
+                        aria-label="输入期望输出体积数值"
+                      />
+                    </div>
+                  </div>
+                  <div class="dual-slider-track-wrap">
+                    <input
+                      type="range"
+                      id="target-size-range"
+                      class="apple-range dual-range"
+                      min="1"
+                      max="100"
+                      step="0.01"
+                      value="100"
+                      aria-label="期望输出体积百分比"
+                    />
+                  </div>
+                </div>
+
+                <!-- 滑条 2：期望输出码率 -->
+                <div class="dual-slider-item is-unset is-disabled" id="bitrate-slider-block" data-control="bitrate">
+                  <div class="dual-slider-head">
+                    <div class="dual-slider-left">
+                      <button
+                        type="button"
+                        class="radio-dot-btn"
+                        id="radio-control-bitrate"
+                        role="radio"
+                        aria-checked="false"
+                        aria-label="以期望输出码率为主控"
+                        title="点击切换为按码率比例控制"
+                      >
+                        <span class="radio-dot-ring"><span class="radio-dot-core"></span></span>
+                      </button>
+                      <span class="dual-slider-title" id="label-control-bitrate">期望输出码率</span>
+                      <button
+                        type="button"
+                        class="inline-edit-trigger dual-slider-pct tabular"
+                        id="target-bitrate-pct-btn"
+                        title="点击精确输入码率百分比 (1% ~ 100%)"
+                      >--</button>
+                      <input
+                        type="text"
+                        inputmode="decimal"
+                        class="inline-edit-input inline-edit-pct tabular hidden"
+                        id="target-bitrate-pct-input"
+                        aria-label="输入期望输出码率百分比"
+                      />
+                    </div>
+                    <div class="dual-slider-right">
+                      <button
+                        type="button"
+                        class="inline-edit-trigger dual-slider-val tabular"
+                        id="target-bitrate-val-btn"
+                        title="点击精确输入目标视频码率（支持 Mbps / kbps）"
+                      >--</button>
+                      <input
+                        type="text"
+                        class="inline-edit-input inline-edit-val tabular hidden"
+                        id="target-bitrate-val-input"
+                        aria-label="输入期望输出码率数值"
+                      />
+                    </div>
+                  </div>
+                  <div class="dual-slider-track-wrap">
+                    <input
+                      type="range"
+                      id="target-bitrate-range"
+                      class="apple-range dual-range"
+                      min="1"
+                      max="100"
+                      step="0.01"
+                      value="100"
+                      aria-label="期望输出码率百分比"
+                    />
                   </div>
                 </div>
               </div>
 
-              <!-- 2. 视频编码 -->
-              <div class="compare-row">
-                <span class="cmp-key">编码</span>
-                <span class="cmp-src" id="cmp-src-codec">--</span>
-                <div class="cmp-out">
-                  <div class="cmp-out-inline">
-                    <span class="cmp-val" id="cmp-out-codec">--</span>
+              <div class="slider-section">
+                <div class="slider-top">
+                  <label class="field-label" for="encoding-preset-range">压缩速度 / 画质精细度</label>
+                  <span class="slider-val-text" id="encoding-preset-badge">均衡 · 推荐</span>
+                </div>
+                <input
+                  type="range"
+                  id="encoding-preset-range"
+                  class="apple-range"
+                  min="0"
+                  max="4"
+                  step="1"
+                  value="2"
+                  aria-valuetext="均衡 · 推荐"
+                />
+                <div class="slider-ticks">
+                  <span>极速 / 画质糙</span>
+                  <span>均衡推荐</span>
+                  <span>极致 / 耗时久</span>
+                </div>
+                <div class="slider-sub-hint" id="encoding-preset-hint">体积已固定，速度与画质最均衡（日常推荐）</div>
+              </div>
+            </div>
+
+            <!-- 模式 B：画质优先 -->
+            <div class="quality-section hidden" id="panel-quality">
+              <div class="slider-section quality-slider-col">
+                <div class="slider-top">
+                  <label class="field-label" for="quality-range">画质值 (Q / CRF)</label>
+                  <span class="slider-val-text tabular" id="quality-value-label">24 · 均衡推荐</span>
+                </div>
+                <input
+                  type="range"
+                  id="quality-range"
+                  class="apple-range"
+                  min="14"
+                  max="36"
+                  step="1"
+                  value="24"
+                />
+                <div class="slider-ticks tabular">
+                  <span>近无损 / 易膨胀 (14)</span>
+                  <span>均衡推荐 (24)</span>
+                  <span>体积优先 (36)</span>
+                </div>
+                <div class="slider-sub-hint" id="quality-hint">画质优先模式下体积随画面复杂度浮动，当前编码器常用区间 Q22~28。</div>
+              </div>
+            </div>
+
+            <!-- 核心双栏参数区（左对比 + 右控制） -->
+            <div class="split-params">
+              <!-- 左子卡：参数（压缩前 → 预估压缩后） -->
+              <div class="sub-card">
+                <div class="sub-card-head">
+                  <span class="sub-card-title">参数（压缩前 → 预估压缩后）</span>
+                  <span class="sub-card-meta tabular" id="cmp-duration-wrap">时长 <strong id="cmp-duration">--:--</strong></span>
+                </div>
+
+                <div class="cmp-row tabular">
+                  <span class="cmp-key">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                    体积
+                  </span>
+                  <span class="cmp-orig" id="cmp-src-size">--</span>
+                  <span class="cmp-arrow">→</span>
+                  <span class="cmp-out">
+                    <span id="cmp-out-size">--</span>
+                    <span class="delta-badge hidden" id="cmp-size-delta"></span>
+                  </span>
+                </div>
+
+                <div class="cmp-row">
+                  <span class="cmp-key">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>
+                    编码
+                  </span>
+                  <span class="cmp-orig" id="cmp-src-codec">--</span>
+                  <span class="cmp-arrow">→</span>
+                  <span class="cmp-out cmp-out-wrap">
+                    <span id="cmp-out-codec">--</span>
                     <span class="mini-pill hidden" id="cmp-out-pipeline"></span>
                     <span class="mini-pill hidden" id="cmp-out-bframe"></span>
                     <span class="mini-pill hidden" id="cmp-out-avx512"></span>
                     <span class="mini-pill hidden" id="cmp-out-affinity"></span>
+                  </span>
+                </div>
+
+                <div class="cmp-row tabular">
+                  <span class="cmp-key">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                    分辨率
+                  </span>
+                  <span class="cmp-orig" id="cmp-src-res">--</span>
+                  <span class="cmp-arrow">→</span>
+                  <span class="cmp-out" id="cmp-out-res">--</span>
+                </div>
+
+                <div class="cmp-row tabular">
+                  <span class="cmp-key">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                    帧率
+                  </span>
+                  <span class="cmp-orig" id="cmp-src-fps">--</span>
+                  <span class="cmp-arrow">→</span>
+                  <span class="cmp-out" id="cmp-out-fps">--</span>
+                </div>
+
+                <div class="cmp-row tabular">
+                  <span class="cmp-key">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/></svg>
+                    码率
+                  </span>
+                  <span class="cmp-orig" id="cmp-src-bitrate">--</span>
+                  <span class="cmp-arrow">→</span>
+                  <span class="cmp-out" id="cmp-out-bitrate">--</span>
+                </div>
+
+                <div class="cmp-row tabular">
+                  <span class="cmp-key">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    音频
+                  </span>
+                  <span class="cmp-orig" id="cmp-src-audio">--</span>
+                  <span class="cmp-arrow">→</span>
+                  <span class="cmp-out" id="cmp-out-audio">--</span>
+                </div>
+              </div>
+
+              <!-- 右子卡：交互控制区（全部严格对齐现有后端枚举） -->
+              <div class="sub-card ctrl-sub-card">
+                <div class="ctrl-row">
+                  <label class="ctrl-label" for="container-select">封装</label>
+                  <div class="glass-select-wrap">
+                    <select id="container-select" class="glass-select" aria-label="输出封装格式">
+                      <option value=".mp4">MP4 (通用)</option>
+                      <option value=".mkv">MKV (高兼容)</option>
+                    </select>
+                    <span class="glass-select-chevron" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </span>
                   </div>
-                  <div class="cmp-sub" id="cmp-out-encoder">--</div>
                 </div>
-              </div>
 
-              <!-- 3. 分辨率 -->
-              <div class="compare-row">
-                <span class="cmp-key">分辨率</span>
-                <span class="cmp-src" id="cmp-src-res">--</span>
-                <div class="cmp-out">
-                  <select id="resolution-select" class="select-input select-compact" aria-label="输出分辨率">
-                    <option value="original">原画（不缩放）</option>
-                    <option value="2160p">2160p</option>
-                    <option value="1440p">1440p</option>
-                    <option value="1080p">1080p</option>
-                    <option value="720p">720p</option>
-                  </select>
-                  <div class="cmp-sub" id="cmp-out-res">--</div>
+                <div class="ctrl-row">
+                  <label class="ctrl-label" for="resolution-select">分辨率</label>
+                  <div class="glass-select-wrap">
+                    <select id="resolution-select" class="glass-select" aria-label="输出分辨率">
+                      <option value="original">原画 (不缩放)</option>
+                      <option value="2160p">2160p (4K 上限)</option>
+                      <option value="1440p">1440p (2K 上限)</option>
+                      <option value="1080p">1080p (上限)</option>
+                      <option value="720p">720p (上限)</option>
+                    </select>
+                    <span class="glass-select-chevron" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <!-- 4. 帧率 -->
-              <div class="compare-row">
-                <span class="cmp-key">帧率</span>
-                <span class="cmp-src" id="cmp-src-fps">--</span>
-                <div class="cmp-out">
-                  <select id="fps-select" class="select-input select-compact" aria-label="帧率上限">
-                    <option value="original">原帧率</option>
-                    <option value="60">60 fps</option>
-                    <option value="30">30 fps</option>
-                    <option value="24">24 fps</option>
-                  </select>
-                  <div class="cmp-sub" id="cmp-out-fps">--</div>
+                <div class="ctrl-row">
+                  <label class="ctrl-label" for="fps-select">帧率</label>
+                  <div class="glass-select-wrap">
+                    <select id="fps-select" class="glass-select" aria-label="帧率上限">
+                      <option value="original">原帧率</option>
+                      <option value="60">60 fps (上限)</option>
+                      <option value="30">30 fps (上限)</option>
+                      <option value="24">24 fps (上限)</option>
+                    </select>
+                    <span class="glass-select-chevron" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <!-- 5. 视频码率 -->
-              <div class="compare-row">
-                <span class="cmp-key">码率</span>
-                <span class="cmp-src" id="cmp-src-bitrate">--</span>
-                <div class="cmp-out">
-                  <div class="cmp-val-accent" id="cmp-out-bitrate">--</div>
-                  <div class="cmp-sub" id="cmp-bitrate-sub">--</div>
+                <div class="ctrl-row" id="rate-control-row">
+                  <label class="ctrl-label" for="rate-control-select">码率</label>
+                  <div class="glass-select-wrap">
+                    <select id="rate-control-select" class="glass-select" aria-label="码率控制模式">
+                      <option value="abr_1pass">1-pass ABR (动态平均)</option>
+                      <option value="abr_2pass">2-pass ABR (两遍动态)</option>
+                      <option value="cbr">CBR (恒定码率)</option>
+                    </select>
+                    <span class="glass-select-chevron" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <!-- 6. 音频 -->
-              <div class="compare-row">
-                <span class="cmp-key">音频</span>
-                <span class="cmp-src" id="cmp-src-audio">--</span>
-                <div class="cmp-out">
-                  <select id="audio-select" class="select-input select-compact" aria-label="音频策略">
-                    <option value="smart">智能（推荐）</option>
-                    <option value="copy">无损复制原音轨</option>
-                    <option value="aac_192">转码 AAC 192k</option>
-                    <option value="aac_128">转码 AAC 128k</option>
-                    <option value="aac_64">转码 AAC 64k（语音/录屏）</option>
-                  </select>
-                  <div class="cmp-sub" id="cmp-out-audio">--</div>
+                <div class="ctrl-row">
+                  <label class="ctrl-label" for="audio-select">音频</label>
+                  <div class="glass-select-wrap">
+                    <select id="audio-select" class="glass-select" aria-label="音频策略">
+                      <option value="smart">智能 (推荐)</option>
+                      <option value="copy">无损复制原音轨</option>
+                      <option value="aac_192">转码 AAC 192k</option>
+                      <option value="aac_128">转码 AAC 128k</option>
+                      <option value="aac_64">转码 AAC 64k (语音/录屏)</option>
+                    </select>
+                    <span class="glass-select-chevron" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <div class="calc-hint" id="calc-hint">设定目标体积后将自动反算精准视频码率</div>
-          </div>
+            <!-- 动态状态提示条（根据体积/码率/画质自动切换颜色与文案） -->
+            <div class="alert-banner info tabular" id="status-banner">
+              <svg id="status-banner-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">
+                <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
+              </svg>
+              <span id="calc-hint">请先添加视频，再设定压缩参数</span>
+            </div>
 
-          <!-- 告警与错误提示区 -->
-          <div id="plan-alerts" class="plan-alerts hidden"></div>
+            <!-- 后端规则告警与错误提示区 -->
+            <div id="plan-alerts" class="plan-alerts hidden"></div>
 
-          <!-- 管线与输出目录设置 -->
-          <div class="system-box">
-            <label class="hw-scale-toggle" id="hw-scale-toggle-wrap">
-              <input type="checkbox" id="hw-scale-checkbox" checked />
-              <span class="hw-scale-text">
-                <span class="hw-scale-title">全硬件零拷贝加速（解码 + 缩放）</span>
-                <span class="hw-scale-desc" id="hw-scale-desc">自动检测硬件管线...</span>
-              </span>
-            </label>
-
-            <!-- 仅在选择 CPU 软件编码时显示 -->
-            <label class="hw-scale-toggle hidden" id="avx512-toggle-wrap">
-              <input type="checkbox" id="avx512-checkbox" />
-              <span class="hw-scale-text">
-                <span class="hw-scale-title">显式启用 AVX-512 指令集</span>
-                <span class="hw-scale-desc" id="avx512-desc">检测 CPU 支持中...</span>
-              </span>
-            </label>
-
-            <!-- 仅在选择 CPU 软件编码时显示；详情仅在手工启用/选定时展开 -->
-            <div class="affinity-box hidden" id="affinity-wrap">
-              <label class="hw-scale-toggle affinity-toggle" id="affinity-toggle-wrap">
-                <input type="checkbox" id="affinity-enable-checkbox" />
-                <span class="hw-scale-text">
-                  <span class="hw-scale-title">手动指定 CPU 亲和性</span>
-                  <span class="hw-scale-desc" id="affinity-summary">未限制 · 自动调度</span>
-                </span>
-                <svg class="chevron affinity-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
+            <!-- 硬件加速开关行（Apple Toggle） -->
+            <div class="hw-row" id="hw-scale-toggle-wrap">
+              <label class="apple-toggle">
+                <input type="checkbox" id="hw-scale-checkbox" checked />
+                <span class="apple-toggle-track"></span>
               </label>
+              <div class="hw-text">
+                <strong id="hw-scale-title">全硬件零拷贝加速（解码 + 缩放）</strong>
+                <span id="hw-scale-desc">自动检测硬件管线...</span>
+              </div>
+            </div>
+
+            <!-- 仅在选择 CPU 软件编码时显示：AVX-512 开关 -->
+            <div class="hw-row hidden" id="avx512-toggle-wrap">
+              <label class="apple-toggle">
+                <input type="checkbox" id="avx512-checkbox" />
+                <span class="apple-toggle-track"></span>
+              </label>
+              <div class="hw-text">
+                <strong>显式启用 AVX-512 指令集</strong>
+                <span id="avx512-desc">检测 CPU 支持中...</span>
+              </div>
+            </div>
+
+            <!-- 仅在选择 CPU 软件编码时显示：CPU 亲和性（默认折叠） -->
+            <div class="affinity-box hidden" id="affinity-wrap">
+              <div class="hw-row affinity-toggle-row" id="affinity-toggle-wrap">
+                <label class="apple-toggle">
+                  <input type="checkbox" id="affinity-enable-checkbox" />
+                  <span class="apple-toggle-track"></span>
+                </label>
+                <div class="hw-text" style="flex:1;">
+                  <strong>手动指定 CPU 亲和性</strong>
+                  <span id="affinity-summary">未限制 · 自动调度</span>
+                </div>
+                <svg class="affinity-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </div>
               <div class="affinity-details hidden" id="affinity-details">
                 <div class="affinity-desc" id="affinity-desc">勾选允许 FFmpeg 使用的逻辑 CPU；未勾选为自动</div>
-                <div class="affinity-grid" id="affinity-grid"></div>
+                <div class="affinity-grid tabular" id="affinity-grid"></div>
                 <div class="affinity-actions">
-                  <button type="button" id="btn-affinity-p" class="btn btn-ghost btn-sm affinity-quick-btn hidden">一键选 P 核</button>
-                  <button type="button" id="btn-affinity-e" class="btn btn-ghost btn-sm affinity-quick-btn hidden">一键选 E 核</button>
-                  <button type="button" id="btn-affinity-all" class="btn btn-ghost btn-sm">全选</button>
-                  <button type="button" id="btn-affinity-clear" class="btn btn-ghost btn-sm">清空（自动）</button>
+                  <button type="button" id="btn-affinity-p" class="glass-btn btn-xs-pad hidden">一键选 P 核</button>
+                  <button type="button" id="btn-affinity-e" class="glass-btn btn-xs-pad hidden">一键选 E 核</button>
+                  <button type="button" id="btn-affinity-all" class="glass-btn btn-xs-pad">全选</button>
+                  <button type="button" id="btn-affinity-clear" class="glass-btn btn-xs-pad">清空（自动）</button>
                 </div>
               </div>
             </div>
+          </div>
+        </aside>
+      </main>
 
-            <div class="field-group">
-              <label class="field-label" for="output-dir-input">输出目录</label>
-              <div class="dir-row">
-                <input
-                  type="text"
-                  id="output-dir-input"
-                  class="text-input dir-input"
-                  placeholder="默认与源文件同目录"
-                  readonly
-                />
-                <button type="button" id="btn-pick-dir" class="btn btn-secondary btn-sm">选择</button>
-                <button type="button" id="btn-reset-dir" class="btn btn-ghost btn-sm" title="恢复同源目录">重置</button>
-              </div>
-            </div>
+      <!-- 3. 底部可折叠 FFmpeg 命令行预览栏 -->
+      <footer class="bottom-bar-card" id="cmd-drawer">
+        <div class="bottom-bar-header" id="cmd-bar-toggle">
+          <div class="bb-left">
+            <button type="button" class="cli-toggle-btn" id="cli-toggle-btn">
+              <svg class="cli-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><polyline points="18 15 12 9 6 15"/></svg>
+              <span>FFmpeg 命令行预览</span>
+            </button>
+            <span class="hw-pill-status hidden" id="cmd-scale-badge"></span>
+            <span class="hw-pill-status pill-bf hidden" id="cmd-bframe-badge"></span>
+            <span class="hw-pill-status pill-avx hidden" id="cmd-avx512-badge"></span>
+            <span class="hw-pill-status pill-aff hidden" id="cmd-affinity-badge"></span>
+            <span class="hw-pill-status pill-manual hidden" id="manual-cmd-badge">手动微调已开启</span>
+          </div>
 
-            <div class="prefs-reset-row">
-              <button type="button" id="btn-reset-prefs" class="btn btn-ghost btn-sm" title="将全局参数与偏好恢复为默认（保留硬件缓存，不影响队列任务）">恢复默认偏好</button>
-            </div>
+          <div class="bb-right" onclick="event.stopPropagation()">
+            <label class="check-label">
+              <input type="checkbox" id="toggle-manual-cmd" />
+              <span>手动编辑命令</span>
+            </label>
+            <button type="button" id="btn-reset-cmd" class="glass-btn btn-xs-pad hidden">恢复自动</button>
+            <button type="button" id="btn-copy-cmd" class="glass-btn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>复制命令</span>
+            </button>
           </div>
         </div>
-      </aside>
-    </main>
 
-    <!-- 3. 底部可折叠命令行透明预览 -->
-    <footer class="cmd-drawer" id="cmd-drawer">
-      <div class="cmd-bar" id="cmd-bar-toggle">
-        <div class="cmd-bar-left">
-          <svg class="chevron cmd-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="m18 15-6-6-6 6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span class="cmd-title">FFmpeg 命令行预览</span>
-          <span class="scale-badge hidden" id="cmd-scale-badge"></span>
-          <span class="scale-badge hidden" id="cmd-bframe-badge"></span>
-          <span class="scale-badge hidden" id="cmd-avx512-badge"></span>
-          <span class="scale-badge hidden" id="cmd-affinity-badge"></span>
-          <span class="cmd-badge hidden" id="manual-cmd-badge">手动微调已开启</span>
+        <div class="cli-drawer" id="cmd-body">
+          <textarea
+            id="cmd-textarea"
+            class="cli-textarea"
+            spellcheck="false"
+            readonly
+            placeholder="等待生成 FFmpeg 命令..."
+          ></textarea>
+          <div class="cmd-footnote" id="cmd-footnote">
+            执行时后端将自动注入 <code>-progress pipe:1 -nostats -y</code> 用于实时回传进度。
+          </div>
         </div>
-        <div class="cmd-bar-right" onclick="event.stopPropagation()">
-          <label class="toggle-wrap">
-            <input type="checkbox" id="toggle-manual-cmd" />
-            <span>手动微调命令</span>
-          </label>
-          <button type="button" id="btn-reset-cmd" class="btn btn-ghost btn-sm hidden">恢复自动</button>
-          <button type="button" id="btn-copy-cmd" class="btn btn-secondary btn-sm">复制命令</button>
-        </div>
-      </div>
-
-      <div class="cmd-body hidden" id="cmd-body">
-        <textarea
-          id="cmd-textarea"
-          class="cmd-textarea"
-          rows="3"
-          spellcheck="false"
-          readonly
-          placeholder="等待生成 FFmpeg 命令..."
-        ></textarea>
-        <div class="cmd-footnote" id="cmd-footnote">
-          执行时后端将自动注入 <code>-progress pipe:1 -nostats -y</code> 用于实时回传进度。
-        </div>
-      </div>
-    </footer>
+      </footer>
+    </div>
   </div>
 
+  <dialog id="close-dialog" aria-labelledby="close-title" aria-describedby="close-message">
+    <div class="modal-card modal-card-compact">
+      <div class="modal-header">
+        <h3 class="modal-title" id="close-title"></h3>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-delete-msg" id="close-message"></p>
+        <label class="close-remember-row" id="close-remember-wrap">
+          <input type="checkbox" id="close-remember" />
+          <span>记住本次选择，以后不再提示</span>
+        </label>
+        <p class="confirm-delete-msg hidden" id="close-error" role="alert">无法创建托盘图标，窗口已保留。</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="glass-btn" id="close-cancel">取消</button>
+        <div class="modal-footer-right">
+          <button type="button" class="glass-btn" id="close-exit">退出软件</button>
+          <button type="button" class="cta-blue-btn" id="close-tray" autofocus>最小化到托盘</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
   <script src="app.js"></script>
 </body>
 </html>

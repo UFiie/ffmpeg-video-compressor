@@ -165,6 +165,7 @@ class FFmpegRunner:
         self._lock = threading.Lock()
         self._processes: dict[str, subprocess.Popen[str]] = {}
         self._cancelled_ids: set[str] = set()
+        self._shutdown = False
 
     @property
     def is_running(self) -> bool:
@@ -189,9 +190,10 @@ class FFmpegRunner:
             return False
         return _terminate_process(proc)
 
-    def cancel_all(self) -> int:
+    def cancel_all(self, *, shutdown: bool = False) -> int:
         """一次性安全中止所有活跃的 FFmpeg 进程，确保全部中止或关闭软件时无残留。"""
         with self._lock:
+            self._shutdown |= shutdown
             tids = list(self._processes.keys())
             for tid in tids:
                 self._cancelled_ids.add(tid)
@@ -238,7 +240,7 @@ class FFmpegRunner:
         check_output: bool = True,
     ) -> RunResult:
         with self._lock:
-            if task_id in self._cancelled_ids:
+            if self._shutdown or task_id in self._cancelled_ids:
                 return RunResult(
                     success=False,
                     cancelled=True,
@@ -252,47 +254,25 @@ class FFmpegRunner:
                     max_percent=0.0,
                 )
 
-        final_cmd = _inject_progress_flags(command)
-        stderr_tail: deque[str] = deque(maxlen=60)
-        stderr_errors: deque[str] = deque(maxlen=30)
-        t_start = time.perf_counter()
-        affinity_error = ""
+            # 创建与登记在同一把锁内完成，退出清理不会错过刚启动的进程。
+            final_cmd = _inject_progress_flags(command)
+            stderr_tail: deque[str] = deque(maxlen=60)
+            stderr_errors: deque[str] = deque(maxlen=30)
+            t_start = time.perf_counter()
+            affinity_error = ""
 
-        proc = subprocess.Popen(
-            final_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            **get_subprocess_kwargs(),
-        )
-
-        with self._lock:
-            if task_id in self._cancelled_ids:
-                # 防止在 Popen 创建窗口期收到取消信号导致漏杀
-                early_cancel = True
-            else:
-                self._processes[task_id] = proc
-                early_cancel = False
-
-        if early_cancel:
-            _terminate_process(proc)
-            return RunResult(
-                success=False,
-                cancelled=True,
-                return_code=-1,
-                output_path=str(out_path),
-                output_size_bytes=0,
-                output_size_mb=0.0,
-                elapsed_sec=round(time.perf_counter() - t_start, 2),
-                avg_speed=0.0,
-                error_message="任务已取消",
-                max_percent=0.0,
-                affinity_error=affinity_error,
+            proc = subprocess.Popen(
+                final_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                **get_subprocess_kwargs(),
             )
+            self._processes[task_id] = proc
 
         affinity_stop = threading.Event()
         if cpu_affinity:

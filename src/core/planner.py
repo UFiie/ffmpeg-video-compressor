@@ -10,6 +10,7 @@ import os
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +108,10 @@ class EncodeOptions:
     encoder: str
     mode: str = "target_size"  # "target_size" | "quality"
     target_size_mb: float | None = None
+    target_control: str = "size"  # "size" | "bitrate"
+    target_size_pct: float | None = None
+    target_bitrate_pct: float | None = None
+    target_video_kbps: float | None = None
     quality: int = 24
     audio_mode: str = "smart"  # "smart" | "copy" | "aac_192" | "aac_128" | "aac_64"
     resolution: str = "original"  # "original" | "2160p" | "1440p" | "1080p" | "720p"
@@ -118,6 +123,35 @@ class EncodeOptions:
     cpu_affinity: list[int] = field(default_factory=list)
     encoding_preset: str = "balanced"
     rate_control: str = "abr_1pass"
+
+
+def normalize_target_control(raw: Any) -> str:
+    """规范化体积/码率主控项，未知值回退到 size。"""
+    val = str(raw or "size").strip().lower()
+    return val if val in ("size", "bitrate") else "size"
+
+
+def get_source_size_mb(media: MediaInfo) -> float:
+    """获取完整精度的原文件体积（MB，按 1024 换算）。"""
+    if media.file_size_bytes and media.file_size_bytes > 0:
+        return float(media.file_size_bytes) / (1024.0 * 1024.0)
+    return float(media.file_size_mb or 0.0)
+
+
+def get_source_video_bitrate_kbps(media: MediaInfo, audio_kbps: float = 0.0) -> float:
+    """获取原视频流平均码率（kbps，不含音频）。"""
+    if media.video_bitrate_kbps and media.video_bitrate_kbps > 0:
+        return float(media.video_bitrate_kbps)
+    if media.total_bitrate_kbps and media.total_bitrate_kbps > 0:
+        est = float(media.total_bitrate_kbps) - max(0.0, float(audio_kbps))
+        if est > 0:
+            return est
+    src_mb = get_source_size_mb(media)
+    if src_mb > 0 and media.duration_sec > 0:
+        est = (src_mb * 8192.0 / media.duration_sec) * CONTAINER_OVERHEAD_FACTOR - max(0.0, float(audio_kbps))
+        if est > 0:
+            return est
+    return 0.0
 
 
 @dataclass
@@ -133,6 +167,10 @@ class EncodePlan:
     audio_kbps: float
     command: list[str]
     command_preview: str
+    target_control: str = "size"
+    target_size_pct: float | None = None
+    target_bitrate_pct: float | None = None
+    target_video_kbps_exact: float | None = None
     target_resolution: list[int] | None = None
     scale_mode: str = "none"  # "hardware" | "hw_decode" | "software" | "none"
     scale_filter: str = ""
@@ -487,11 +525,39 @@ def _assemble_command(
     return cmd
 
 
-def _build_output_path(media: MediaInfo, output_dir: str | None, output_ext: str) -> Path:
+def _resolve_codec_short_name(encoder: str) -> str:
+    """将编码器名称映射为输出文件名用的编码简称（hevc / av1 / h.264）。"""
+    enc = str(encoder or "").strip().lower()
+    if enc.startswith("hevc") or "265" in enc:
+        return "hevc"
+    if "av1" in enc:
+        return "av1"
+    return "h.264"
+
+
+def _build_output_path(
+    media: MediaInfo,
+    output_dir: str | None,
+    output_ext: str,
+    encoder: str = "",
+    reserved_paths: set[str] | None = None,
+    now: datetime | None = None,
+) -> Path:
     src = Path(media.path)
     out_dir = Path(output_dir).resolve() if output_dir else src.parent
     ext = output_ext if output_ext.startswith(".") else f".{output_ext}"
-    return out_dir / f"{src.stem}_compressed{ext.lower()}"
+    ext_lower = ext.lower()
+    codec_tag = _resolve_codec_short_name(encoder)
+    ts = (now or datetime.now()).strftime("%Y%m%d_%H%M")
+    base_name = f"{src.stem}_{codec_tag}_{ts}"
+    normalized_reserved = {os.path.normcase(str(Path(p).resolve())) for p in (reserved_paths or ())}
+
+    candidate = out_dir / f"{base_name}{ext_lower}"
+    idx = 1
+    while candidate.exists() or os.path.normcase(str(candidate.resolve())) in normalized_reserved:
+        candidate = out_dir / f"{base_name} ({idx}){ext_lower}"
+        idx += 1
+    return candidate
 
 
 def build_encode_plan(
@@ -502,6 +568,7 @@ def build_encode_plan(
     av1_bframe_caps: dict[str, Any] | None = None,
     cpu_avx512: bool = False,
     logical_cpus: list[int] | None = None,
+    reserved_output_paths: set[str] | None = None,
 ) -> EncodePlan:
     """根据视频元数据与用户配置，反推码率、计算分辨率并生成完整 FFmpeg 命令及回退命令。"""
     ffmpeg_bin = ffmpeg_path or resolve_binary("ffmpeg")
@@ -510,36 +577,104 @@ def build_encode_plan(
     errors: list[str] = []
 
     audio_args, audio_kbps, audio_strategy = _plan_audio(media, options.audio_mode)
+    target_control = normalize_target_control(options.target_control)
+    resolved_size_mb: float | None = options.target_size_mb
     target_video_kbps: int | None = None
+    target_video_kbps_exact: float | None = None
+    target_size_pct: float | None = None
+    target_bitrate_pct: float | None = None
+    source_size_mb = get_source_size_mb(media)
+    source_video_kbps = get_source_video_bitrate_kbps(media, audio_kbps)
 
     if options.mode == "target_size":
-        if options.target_size_mb is None or options.target_size_mb <= 0:
-            errors.append("目标体积必须大于 0 MB。")
-        else:
-            if options.target_size_mb >= media.file_size_mb:
-                warnings.append(
-                    f"目标体积（{options.target_size_mb:.2f} MB）大于或等于原文件体积（{media.file_size_mb:.2f} MB），无需压制。"
-                )
+        if target_control == "bitrate" and (
+            options.target_bitrate_pct is not None or options.target_video_kbps is not None
+        ):
+            raw_video_kbps: float | None = None
+            if options.target_bitrate_pct is not None:
+                if options.target_bitrate_pct <= 0:
+                    errors.append("目标码率比例必须大于 0%。")
+                elif source_video_kbps <= 0:
+                    errors.append("无法获取原视频流码率，无法按码率比例计算目标码率。")
+                else:
+                    target_bitrate_pct = float(options.target_bitrate_pct)
+                    raw_video_kbps = source_video_kbps * (target_bitrate_pct / 100.0)
+            elif options.target_video_kbps is not None:
+                if options.target_video_kbps <= 0:
+                    errors.append("目标视频码率必须大于 0 kbps。")
+                else:
+                    raw_video_kbps = float(options.target_video_kbps)
+                    if source_video_kbps > 0:
+                        target_bitrate_pct = (raw_video_kbps / source_video_kbps) * 100.0
 
-            raw_video_kbps = (
-                (options.target_size_mb * 8192.0 / media.duration_sec) * CONTAINER_OVERHEAD_FACTOR
-                - audio_kbps
-            )
-
-            if raw_video_kbps <= 0:
-                errors.append(
-                    f"目标体积过小：扣除音频码率（{audio_kbps:.0f} kbps）后可用视频码率为 {raw_video_kbps:.0f} kbps，无法压制。"
+            if raw_video_kbps is not None:
+                target_video_kbps_exact = raw_video_kbps
+                resolved_size_mb = (
+                    ((raw_video_kbps + audio_kbps) * media.duration_sec)
+                    / (8192.0 * CONTAINER_OVERHEAD_FACTOR)
                 )
-            else:
-                target_video_kbps = int(round(raw_video_kbps))
-                if target_video_kbps < MIN_SAFE_VIDEO_KBPS:
+                if source_size_mb > 0:
+                    target_size_pct = (resolved_size_mb / source_size_mb) * 100.0
+                if resolved_size_mb >= source_size_mb and source_size_mb > 0:
                     warnings.append(
-                        f"反推视频码率较低（{target_video_kbps} kbps < 500 kbps），画质可能严重劣化，建议调大目标体积或降低分辨率。"
+                        f"预计输出体积（{resolved_size_mb:.2f} MB）大于或等于原文件体积（{source_size_mb:.2f} MB），无需压制。"
                     )
+                if raw_video_kbps <= 0:
+                    errors.append("目标视频码率无效，无法压制。")
+                else:
+                    target_video_kbps = int(round(raw_video_kbps))
+                    if target_video_kbps < MIN_SAFE_VIDEO_KBPS:
+                        warnings.append(
+                            f"目标视频码率较低（{target_video_kbps} kbps < 500 kbps），画质可能严重劣化，建议调大目标码率或降低分辨率。"
+                        )
+        else:
+            if options.target_size_pct is not None:
+                if options.target_size_pct <= 0:
+                    resolved_size_mb = 0.0
+                elif source_size_mb > 0:
+                    target_size_pct = float(options.target_size_pct)
+                    resolved_size_mb = source_size_mb * (target_size_pct / 100.0)
+                else:
+                    resolved_size_mb = None
+
+            if resolved_size_mb is None or resolved_size_mb <= 0:
+                errors.append("目标体积必须大于 0 MB。")
+            else:
+                if target_size_pct is None and source_size_mb > 0:
+                    target_size_pct = (resolved_size_mb / source_size_mb) * 100.0
+                if resolved_size_mb >= source_size_mb and source_size_mb > 0:
+                    warnings.append(
+                        f"目标体积（{resolved_size_mb:.2f} MB）大于或等于原文件体积（{source_size_mb:.2f} MB），无需压制。"
+                    )
+
+                raw_video_kbps = (
+                    (resolved_size_mb * 8192.0 / media.duration_sec) * CONTAINER_OVERHEAD_FACTOR
+                    - audio_kbps
+                )
+                target_video_kbps_exact = raw_video_kbps
+                if source_video_kbps > 0:
+                    target_bitrate_pct = (raw_video_kbps / source_video_kbps) * 100.0
+
+                if raw_video_kbps <= 0:
+                    errors.append(
+                        f"目标体积过小：扣除音频码率（{audio_kbps:.0f} kbps）后可用视频码率为 {raw_video_kbps:.0f} kbps，无法压制。"
+                    )
+                else:
+                    target_video_kbps = int(round(raw_video_kbps))
+                    if target_video_kbps < MIN_SAFE_VIDEO_KBPS:
+                        warnings.append(
+                            f"反推视频码率较低（{target_video_kbps} kbps < 500 kbps），画质可能严重劣化，建议调大目标体积或降低分辨率。"
+                        )
     elif options.mode != "quality":
         errors.append(f"不支持的压制模式: {options.mode}")
 
-    output_path = _build_output_path(media, options.output_dir, options.output_ext)
+    output_path = _build_output_path(
+        media,
+        options.output_dir,
+        options.output_ext,
+        encoder=options.encoder,
+        reserved_paths=reserved_output_paths,
+    )
     target_res = compute_target_resolution(
         width=media.width,
         height=media.height,
@@ -732,12 +867,16 @@ def build_encode_plan(
         encoder=options.encoder,
         vendor=vendor,
         mode=options.mode,
-        target_size_mb=options.target_size_mb,
+        target_size_mb=resolved_size_mb if options.mode == "target_size" else None,
         target_video_kbps=target_video_kbps,
         audio_strategy=audio_strategy,
         audio_kbps=audio_kbps,
         command=cmd,
         command_preview=preview,
+        target_control=target_control,
+        target_size_pct=target_size_pct,
+        target_bitrate_pct=target_bitrate_pct,
+        target_video_kbps_exact=target_video_kbps_exact,
         target_resolution=list(target_res) if target_res is not None else None,
         scale_mode=scale_mode,
         scale_filter=scale_filter,
