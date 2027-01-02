@@ -4,11 +4,14 @@
 (() => {
   "use strict";
 
-  // 单个视频可独立覆盖的参数键（编码器 encoder 与输出目录 output_dir 始终全局共用）
+  const CONTAINER_OVERHEAD_FACTOR = 0.96;
+
+  // 单个视频独立生效的参数键（编码器 encoder 与输出目录 output_dir 始终全局共用）
   const TASK_OPTION_KEYS = [
     "mode",
-    "target_value",
-    "target_unit",
+    "target_control",
+    "target_size_pct",
+    "target_bitrate_pct",
     "quality",
     "resolution",
     "max_fps",
@@ -72,10 +75,12 @@
     tasks: [],
     selectedTaskId: null,
     queueRunning: false,
-    editScope: "global", // "global" | "task"
     options: {
       encoder: "",
       mode: "target_size",
+      target_control: "size",
+      target_size_pct: 50.0,
+      target_bitrate_pct: 50.0,
       target_value: 2.5,
       target_unit: "GB",
       quality: 24,
@@ -93,6 +98,13 @@
       theme: "light",
       close_action: "ask",
     },
+    previewMetrics: {
+      sourceSizeMb: 0,
+      sourceVideoBitrateKbps: 0,
+      durationSec: 0,
+      audioKbps: 0,
+    },
+    unsetDisplayMode: "target_size",
     manualCmdEnabled: false,
     affinityManualOpen: false,
     lastAutoCommand: "",
@@ -186,13 +198,82 @@
     return strategy;
   }
 
-  function updateSliderFill(slider) {
+  function updateSliderFill(slider, { inactive = false, unset = false } = {}) {
     if (!slider) return;
+    if (unset) {
+      slider.style.background = "var(--inactive-slider-track)";
+      return;
+    }
     const min = parseFloat(slider.min);
     const max = parseFloat(slider.max);
     const val = parseFloat(slider.value);
-    const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
-    slider.style.background = `linear-gradient(to right, var(--accent) 0%, var(--accent) ${pct}%, var(--slider-track) ${pct}%, var(--slider-track) 100%)`;
+    const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+    const fillColor = inactive ? "var(--inactive-slider)" : "var(--accent)";
+    const trackColor = inactive ? "var(--inactive-slider-track)" : "var(--slider-track)";
+    slider.style.background = `linear-gradient(to right, ${fillColor} 0%, ${fillColor} ${pct}%, ${trackColor} ${pct}%, ${trackColor} 100%)`;
+  }
+
+  function clampPercent(val, fallback = 50.0) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.max(1.0, Math.min(100.0, num));
+  }
+
+  function formatDualSize(mb) {
+    const safeMb = Math.max(0, Number(mb) || 0);
+    const gb = safeMb / 1024.0;
+    return `${gb.toFixed(2)}GB(${safeMb.toFixed(2)}MB)`;
+  }
+
+  function formatDualBitrate(kbps) {
+    const safeKbps = Math.max(0, Number(kbps) || 0);
+    const mbps = safeKbps / 1000.0;
+    return `${mbps.toFixed(2)}Mbps`;
+  }
+
+  function getMediaSourceSizeMb(media) {
+    if (!media) return 10240.0;
+    if (media.file_size_bytes > 0) return media.file_size_bytes / (1024.0 * 1024.0);
+    return Number(media.file_size_mb) || 0;
+  }
+
+  function getMediaSourceVideoBitrateKbps(media, audioKbps = 0) {
+    if (!media) return 23000.0;
+    if (media.video_bitrate_kbps > 0) return Number(media.video_bitrate_kbps);
+    if (media.total_bitrate_kbps > 0) {
+      const est = Number(media.total_bitrate_kbps) - Math.max(0, audioKbps);
+      if (est > 0) return est;
+    }
+    const srcMb = getMediaSourceSizeMb(media);
+    if (srcMb > 0 && media.duration_sec > 0) {
+      const est = ((srcMb * 8192.0) / media.duration_sec) * CONTAINER_OVERHEAD_FACTOR - Math.max(0, audioKbps);
+      if (est > 0) return est;
+    }
+    return 0;
+  }
+
+  function computeDualMetrics(draft, metrics) {
+    const srcSizeMb = Math.max(0, Number(metrics.sourceSizeMb) || 0);
+    const srcVideoKbps = Math.max(0, Number(metrics.sourceVideoBitrateKbps) || 0);
+    const durSec = Math.max(0, Number(metrics.durationSec) || 0);
+    const audioKbps = Math.max(0, Number(metrics.audioKbps) || 0);
+    const control = draft.target_control === "bitrate" ? "bitrate" : "size";
+
+    if (control === "bitrate") {
+      const bitratePct = clampPercent(draft.target_bitrate_pct, 50.0);
+      const videoKbps = srcVideoKbps * (bitratePct / 100.0);
+      const sizeMb =
+        durSec > 0 ? ((videoKbps + audioKbps) * durSec) / (8192.0 * CONTAINER_OVERHEAD_FACTOR) : 0;
+      const sizePct = srcSizeMb > 0 ? (sizeMb / srcSizeMb) * 100.0 : 0;
+      return { control, sizePct, sizeMb, bitratePct, videoKbps };
+    }
+
+    const sizePct = clampPercent(draft.target_size_pct, 50.0);
+    const sizeMb = srcSizeMb * (sizePct / 100.0);
+    const videoKbps =
+      durSec > 0 ? ((sizeMb * 8192.0) / durSec) * CONTAINER_OVERHEAD_FACTOR - audioKbps : 0;
+    const bitratePct = srcVideoKbps > 0 ? (videoKbps / srcVideoKbps) * 100.0 : 0;
+    return { control, sizePct, sizeMb, bitratePct, videoKbps };
   }
 
   function getEncoderVendor(encoder) {
@@ -460,7 +541,30 @@
     }
   }
 
-  // ==================== 参数作用域与任务选项辅助 ====================
+  // ==================== 当前视频作用域与任务选项辅助 ====================
+  function getNeutralBaseOptions() {
+    return {
+      mode: "target_size",
+      target_control: "size",
+      target_size_pct: 50.0,
+      target_bitrate_pct: 50.0,
+      quality: 24,
+      resolution: "original",
+      max_fps: "original",
+      audio_mode: "smart",
+      output_ext: ".mp4",
+      enable_hw_scale: true,
+      enable_avx512: false,
+      cpu_affinity: [],
+      encoding_preset: "balanced",
+      rate_control: "abr_1pass",
+    };
+  }
+
+  function isTaskConfigured(task) {
+    return Boolean(task && task.custom_options && Object.keys(task.custom_options).length > 0);
+  }
+
   function pickTaskOptions(src) {
     const out = {};
     TASK_OPTION_KEYS.forEach((k) => {
@@ -474,27 +578,94 @@
     return state.tasks.find((t) => t.id === state.selectedTaskId) || null;
   }
 
-  // 返回当前右侧面板展示并参与预览的有效参数（encoder 与 output_dir 始终全局共用）
-  function getActiveOptions() {
-    const task = getSelectedTask();
-    if (state.editScope === "task" && task && task.custom_options) {
+  function getEffectiveOptionsForTask(task) {
+    const neutral = getNeutralBaseOptions();
+    if (!isTaskConfigured(task)) {
       return {
-        ...state.options,
-        ...task.custom_options,
+        ...neutral,
+        mode: state.unsetDisplayMode === "quality" ? "quality" : "target_size",
         encoder: state.options.encoder,
         output_dir: state.options.output_dir,
       };
     }
-    return { ...state.options };
+    const merged = { ...neutral };
+    TASK_OPTION_KEYS.forEach((k) => {
+      if (k in task.custom_options) {
+        merged[k] = task.custom_options[k];
+      }
+    });
+    return {
+      ...merged,
+      mode: merged.mode === "quality" ? "quality" : "target_size",
+      target_control: merged.target_control === "bitrate" ? "bitrate" : "size",
+      target_size_pct: clampPercent(merged.target_size_pct, 50.0),
+      target_bitrate_pct: clampPercent(merged.target_bitrate_pct, 50.0),
+      quality: Number(merged.quality) || 24,
+      encoder: state.options.encoder,
+      output_dir: state.options.output_dir,
+    };
   }
 
-  function formatCustomSummary(opts) {
-    if (!opts) return "";
+  function estimateAudioKbpsForMedia(media, audioMode = "smart") {
+    if (!media || !media.audio_streams || media.audio_streams.length === 0) return 0;
+    const primary = media.audio_streams[0];
+    const br = Number(primary.bitrate_kbps) || 0;
+    if (audioMode === "aac_64") return 64.0;
+    if (audioMode === "aac_128") return 128.0;
+    if (audioMode === "aac_192") return 192.0;
+    if (audioMode === "copy") return br > 0 ? br : 128.0;
+    const codec = String(primary.codec || "").toLowerCase();
+    if ((codec === "aac" || codec === "opus") && br > 0 && br <= 256.0) {
+      return br;
+    }
+    return 192.0;
+  }
+
+  function syncPreviewMetricsForSelectedTask() {
+    const task = getSelectedTask();
+    if (task && task.media) {
+      const opts = getEffectiveOptionsForTask(task);
+      const audioKbps = estimateAudioKbpsForMedia(task.media, opts.audio_mode);
+      state.previewMetrics = {
+        sourceSizeMb: getMediaSourceSizeMb(task.media),
+        sourceVideoBitrateKbps: getMediaSourceVideoBitrateKbps(task.media, audioKbps),
+        durationSec: Number(task.media.duration_sec) || 0,
+        audioKbps,
+      };
+    } else {
+      state.previewMetrics = {
+        sourceSizeMb: 0,
+        sourceVideoBitrateKbps: 0,
+        durationSec: 0,
+        audioKbps: 0,
+      };
+    }
+  }
+
+  // 返回当前右侧面板展示并参与预览的有效参数（默认对应当前选中视频，未设置时返回中性默认）
+  function getActiveOptions() {
+    return getEffectiveOptionsForTask(getSelectedTask());
+  }
+
+  function formatCompressionSummary(task) {
+    if (!isTaskConfigured(task)) return "";
+    const opts = getEffectiveOptionsForTask(task);
+    const media = task.media || null;
     const parts = [];
     if (opts.mode === "quality") {
       parts.push(`画质 Q${opts.quality ?? 24}`);
     } else {
-      parts.push(`目标 ${opts.target_value ?? 2.5} ${opts.target_unit || "GB"}`);
+      if (opts.target_control === "bitrate" && opts.target_bitrate_pct != null) {
+        const pct = Number(opts.target_bitrate_pct);
+        const srcKbps = media ? getMediaSourceVideoBitrateKbps(media, 0) : 0;
+        const brTxt = srcKbps > 0 ? ` (${formatDualBitrate((srcKbps * pct) / 100)})` : "";
+        parts.push(`目标码率 ${pct.toFixed(2)}%${brTxt}`);
+      } else {
+        const pct = Number(opts.target_size_pct ?? 50);
+        const srcMb = media ? getMediaSourceSizeMb(media) : 0;
+        const szTxt = srcMb > 0 ? ` (${formatSize((srcMb * pct) / 100)})` : "";
+        parts.push(`目标体积 ${pct.toFixed(2)}%${szTxt}`);
+      }
     }
     if (opts.resolution && opts.resolution !== "original") {
       parts.push(opts.resolution);
@@ -521,7 +692,7 @@
     if (Array.isArray(opts.cpu_affinity) && opts.cpu_affinity.length > 0) {
       parts.push(`亲和性 CPU ${formatCpuList(opts.cpu_affinity)}`);
     }
-    return `独立设置：${parts.join(" · ")}`;
+    return parts.length > 0 ? `压缩设置：${parts.join(" · ")}` : "";
   }
 
   async function flushPendingTaskSync() {
@@ -533,7 +704,7 @@
     state.pendingTaskSync = null;
     if (!pending) return;
     const api = getApi();
-    if (api) {
+    if (api && api.set_task_options) {
       try {
         await api.set_task_options(pending.taskId, pending.options);
       } catch (err) {
@@ -547,92 +718,251 @@
     clearTimeout(state.taskSyncTimer);
     state.taskSyncTimer = setTimeout(() => {
       flushPendingTaskSync();
-    }, 120);
+    }, 100);
   }
 
-  function updateActiveOption(patch, { rerenderQueue = false } = {}) {
-    if (state.editScope === "task") {
-      const task = getSelectedTask();
-      if (!task) {
-        state.editScope = "global";
-      } else if (task.status === "running") {
-        showToast("正在压制的任务无法修改独立参数", "error");
-        syncFormFromOptions();
-        return;
-      } else {
-        const hadCustom = Boolean(task.custom_options);
-        if (!task.custom_options) {
-          task.custom_options = pickTaskOptions(state.options);
-        }
-        Object.assign(task.custom_options, patch);
-        scheduleTaskOptionSync(task.id, task.custom_options);
-        if (!hadCustom || rerenderQueue) {
-          renderQueue();
-        } else {
-          const summaryEl = document.querySelector(`[data-custom-summary-id="${task.id}"]`);
-          if (summaryEl) {
-            summaryEl.textContent = formatCustomSummary(task.custom_options);
-          }
-        }
-        renderScopeBar();
-        schedulePreview();
-        return;
-      }
+  // 统一作用域：有选中视频时仅修改当前视频；未设置时修改非滑条项默认按画质优先(Q24)初始化
+  function updateCurrentVideoOption(patch, { defaultModeIfUnset = "quality" } = {}) {
+    const task = getSelectedTask();
+    if (!task) {
+      showToast("请先添加视频后再设置压缩参数", "info");
+      syncFormFromOptions();
+      return false;
     }
-    Object.assign(state.options, patch);
-    renderScopeBar();
-    schedulePreview();
-  }
-
-  function renderScopeBar() {
-    const bar = $("scope-bar");
-    const panel = $("config-panel");
-    const taskBtn = $("btn-scope-task");
-    const resetBtn = $("btn-reset-task-opts");
-    const applyAllBtn = $("btn-apply-to-all");
-    const hintEl = $("scope-hint");
-    if (!bar || !taskBtn || !hintEl) return;
-
-    const selected = getSelectedTask();
-    const customCount = state.tasks.filter((t) => Boolean(t.custom_options)).length;
-    const isTaskRunning = Boolean(selected && selected.status === "running");
-
-    if (!selected && state.editScope === "task") {
-      state.editScope = "global";
+    if (task.status === "running") {
+      showToast("正在压制的任务无法修改参数", "error");
+      syncFormFromOptions();
+      return false;
     }
-
-    taskBtn.disabled = !selected || isTaskRunning;
-    taskBtn.title = !selected
-      ? "请先添加视频任务"
-      : isTaskRunning
-      ? "正在压制的任务无法修改独立参数"
-      : "仅对当前选中的视频生效";
-
-    const isTaskMode = state.editScope === "task" && Boolean(selected);
-    bar.classList.toggle("is-task", isTaskMode);
-    if (panel) panel.classList.toggle("scope-task-active", isTaskMode);
-
-    document.querySelectorAll(".scope-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.scope === (isTaskMode ? "task" : "global"));
-    });
-
-    if (isTaskMode) {
-      resetBtn.classList.remove("hidden");
-      applyAllBtn.classList.remove("hidden");
-      applyAllBtn.textContent = "应用到全部";
-      hintEl.textContent = `正在单独配置「${selected.media.filename}」（编码器与输出目录仍全队共用）`;
+    const wasUnset = !isTaskConfigured(task);
+    if (wasUnset) {
+      const base = getNeutralBaseOptions();
+      base.mode = patch.mode || defaultModeIfUnset;
+      task.custom_options = { ...base, ...patch };
     } else {
-      resetBtn.classList.add("hidden");
-      applyAllBtn.classList.toggle("hidden", customCount === 0);
-      applyAllBtn.textContent = `全部同步为全局 (${customCount})`;
-      if (selected && selected.custom_options) {
-        hintEl.textContent = `当前浏览全局默认；选中的「${selected.media.filename}」已单独设置，切至「仅当前视频」可编辑`;
-      } else if (customCount > 0) {
-        hintEl.textContent = `修改作用于未单独设置的视频（队列中另有 ${customCount} 个视频已单独设置）`;
-      } else {
-        hintEl.textContent = "修改的参数将作用于所有未单独设置的视频（编码器与输出目录全局共用）";
-      }
+      Object.assign(task.custom_options, patch);
     }
+    scheduleTaskOptionSync(task.id, task.custom_options);
+    if (wasUnset) {
+      renderQueue();
+      syncFormFromOptions();
+    } else {
+      const summaryEl = document.querySelector(`[data-custom-summary-id="${task.id}"]`);
+      if (summaryEl) {
+        summaryEl.textContent = formatCompressionSummary(task);
+      }
+      updateApplyButtonsState();
+    }
+    schedulePreview();
+    return true;
+  }
+
+  function updateApplyButtonsState() {
+    const btn = $("btn-apply-all");
+    if (!btn) return;
+    const hasTasks = state.tasks.length > 0;
+    const hasPending = state.tasks.some((t) => t.status === "pending");
+    const selected = getSelectedTask();
+    const configured = isTaskConfigured(selected);
+    btn.disabled = !(hasTasks && hasPending && configured);
+    btn.title = !hasTasks
+      ? "请先添加视频"
+      : !hasPending
+      ? "当前队列没有待处理视频"
+      : !configured
+      ? "请先为当前视频设置压缩参数"
+      : "将当前压缩参数应用到全部待处理视频";
+  }
+
+  function flashApplyButtonSuccess(btn) {
+    if (!btn) return;
+    const labelEl = btn.querySelector(".apply-btn-label");
+    if (!labelEl) return;
+    if (!btn.dataset.origLabel) {
+      btn.dataset.origLabel = labelEl.textContent;
+    }
+    if (btn._flashTimer) {
+      clearTimeout(btn._flashTimer);
+    }
+    btn.classList.add("is-applied");
+    labelEl.textContent = "已应用 ✓";
+    btn._flashTimer = setTimeout(() => {
+      btn.classList.remove("is-applied");
+      labelEl.textContent = btn.dataset.origLabel || labelEl.textContent;
+      btn._flashTimer = null;
+    }, 900);
+  }
+
+  async function applyCurrentOptionsToAll(triggerBtn = null) {
+    const api = getApi();
+    const selected = getSelectedTask();
+    if (!api || state.tasks.length === 0 || !isTaskConfigured(selected)) return false;
+    await flushPendingTaskSync();
+    const active = getActiveOptions();
+    const taskOpts = pickTaskOptions(active);
+    Object.assign(state.options, taskOpts);
+    const res = await api.apply_options_to_all(state.options);
+    if (!res || !res.ok) {
+      showToast((res && res.error) || "应用到全部失败", "error");
+      return false;
+    }
+    if (Array.isArray(res.tasks)) {
+      state.tasks = res.tasks;
+    } else {
+      state.tasks.forEach((t) => {
+        if (t.status === "pending") t.custom_options = { ...taskOpts };
+      });
+    }
+    renderQueue();
+    syncFormFromOptions();
+    flashApplyButtonSuccess(triggerBtn);
+    schedulePreview();
+    showToast("已将当前压缩参数应用到全部待处理视频", "success");
+    return true;
+  }
+
+  function renderDualSliders() {
+    const task = getSelectedTask();
+    const hasTask = Boolean(task);
+    const configured = isTaskConfigured(task) && task.custom_options.mode === "target_size";
+
+    const sizeBlock = $("size-slider-block");
+    const bitrateBlock = $("bitrate-slider-block");
+    const sizeRadio = $("radio-control-size");
+    const bitrateRadio = $("radio-control-bitrate");
+    const sizeRange = $("target-size-range");
+    const bitrateRange = $("target-bitrate-range");
+    const sizePctBtn = $("target-size-pct-btn");
+    const sizeValBtn = $("target-size-val-btn");
+    const bitratePctBtn = $("target-bitrate-pct-btn");
+    const bitrateValBtn = $("target-bitrate-val-btn");
+
+    if (!sizeBlock || !bitrateBlock || !sizeRange || !bitrateRange) return;
+
+    sizeRange.disabled = !hasTask;
+    bitrateRange.disabled = !hasTask;
+    if (sizeRadio) sizeRadio.disabled = !hasTask;
+    if (bitrateRadio) bitrateRadio.disabled = !hasTask;
+    if (sizePctBtn) sizePctBtn.disabled = !hasTask;
+    if (sizeValBtn) sizeValBtn.disabled = !hasTask;
+    if (bitratePctBtn) bitratePctBtn.disabled = !hasTask;
+    if (bitrateValBtn) bitrateValBtn.disabled = !hasTask;
+
+    if (!hasTask || !configured) {
+      sizeBlock.classList.remove("is-active", "is-inactive");
+      sizeBlock.classList.add("is-unset");
+      sizeBlock.classList.toggle("is-disabled", !hasTask);
+      bitrateBlock.classList.remove("is-active", "is-inactive");
+      bitrateBlock.classList.add("is-unset");
+      bitrateBlock.classList.toggle("is-disabled", !hasTask);
+
+      if (sizeRadio) sizeRadio.setAttribute("aria-checked", "false");
+      if (bitrateRadio) bitrateRadio.setAttribute("aria-checked", "false");
+
+      sizeRange.value = "100";
+      bitrateRange.value = "100";
+      updateSliderFill(sizeRange, { unset: true });
+      updateSliderFill(bitrateRange, { unset: true });
+
+      if (sizePctBtn) sizePctBtn.textContent = "--";
+      if (sizeValBtn) sizeValBtn.textContent = "--";
+      if (bitratePctBtn) bitratePctBtn.textContent = "--";
+      if (bitrateValBtn) bitrateValBtn.textContent = "--";
+      return;
+    }
+
+    const activeOpts = getActiveOptions();
+    const computed = computeDualMetrics(activeOpts, state.previewMetrics);
+    const isSizePrimary = computed.control === "size";
+
+    sizeBlock.classList.remove("is-unset", "is-disabled");
+    bitrateBlock.classList.remove("is-unset", "is-disabled");
+    sizeBlock.classList.toggle("is-active", isSizePrimary);
+    sizeBlock.classList.toggle("is-inactive", !isSizePrimary);
+    bitrateBlock.classList.toggle("is-active", !isSizePrimary);
+    bitrateBlock.classList.toggle("is-inactive", isSizePrimary);
+
+    if (sizeRadio) sizeRadio.setAttribute("aria-checked", String(isSizePrimary));
+    if (bitrateRadio) bitrateRadio.setAttribute("aria-checked", String(!isSizePrimary));
+
+    const clampedSizeSlider = clampPercent(computed.sizePct, 50.0);
+    const clampedBitrateSlider = clampPercent(computed.bitratePct, 1.0);
+
+    sizeRange.value = String(clampedSizeSlider);
+    bitrateRange.value = String(clampedBitrateSlider);
+    updateSliderFill(sizeRange, { inactive: !isSizePrimary });
+    updateSliderFill(bitrateRange, { inactive: isSizePrimary });
+
+    const dispSizePct = Math.max(0, computed.sizePct);
+    const dispBitratePct = Math.max(0, computed.bitratePct);
+
+    if (sizePctBtn) sizePctBtn.textContent = `${dispSizePct.toFixed(2)}%`;
+    if (sizeValBtn) sizeValBtn.textContent = formatDualSize(computed.sizeMb);
+    if (bitratePctBtn) bitratePctBtn.textContent = `${dispBitratePct.toFixed(2)}%`;
+    if (bitrateValBtn) bitrateValBtn.textContent = formatDualBitrate(computed.videoKbps);
+  }
+
+  function switchTargetControl(nextControl) {
+    const task = getSelectedTask();
+    if (!task) return;
+    const normalized = nextControl === "bitrate" ? "bitrate" : "size";
+    if (!isTaskConfigured(task) || task.custom_options.mode !== "target_size") {
+      const patch =
+        normalized === "bitrate"
+          ? { mode: "target_size", target_control: "bitrate", target_bitrate_pct: 50.0 }
+          : { mode: "target_size", target_control: "size", target_size_pct: 50.0 };
+      if (updateCurrentVideoOption(patch, { defaultModeIfUnset: "target_size" })) {
+        renderDualSliders();
+      }
+      return;
+    }
+    const activeOpts = getActiveOptions();
+    if (activeOpts.target_control === normalized) return;
+    const computed = computeDualMetrics(activeOpts, state.previewMetrics);
+    const patch =
+      normalized === "bitrate"
+        ? { mode: "target_size", target_control: "bitrate", target_bitrate_pct: clampPercent(computed.bitratePct, 50.0) }
+        : { mode: "target_size", target_control: "size", target_size_pct: clampPercent(computed.sizePct, 50.0) };
+    if (updateCurrentVideoOption(patch, { defaultModeIfUnset: "target_size" })) {
+      renderDualSliders();
+    }
+  }
+
+  function openInlineEditor(btnId, inputId, initialText, onCommit) {
+    const btn = $(btnId);
+    const input = $(inputId);
+    if (!btn || !input) return;
+
+    btn.classList.add("hidden");
+    input.classList.remove("hidden");
+    input.value = initialText;
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const close = (commit) => {
+      if (finished) return;
+      finished = true;
+      input.removeEventListener("keydown", onKeyDown);
+      input.removeEventListener("blur", onBlur);
+      input.classList.add("hidden");
+      btn.classList.remove("hidden");
+      if (commit) {
+        onCommit(input.value.trim());
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        close(true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        close(false);
+      }
+    };
+    const onBlur = () => close(true);
+    input.addEventListener("keydown", onKeyDown);
+    input.addEventListener("blur", onBlur);
   }
 
   // ==================== 硬件编码器与信息气泡渲染 ====================
@@ -1684,6 +2014,7 @@
       if (dropHintEl) dropHintEl.classList.add("hidden");
       listEl.innerHTML = "";
       state.selectedTaskId = null;
+      updateApplyButtonsState();
       return;
     }
 
@@ -1694,6 +2025,7 @@
     if (!state.selectedTaskId || !state.tasks.some((t) => t.id === state.selectedTaskId)) {
       state.selectedTaskId = state.tasks[0].id;
     }
+    updateApplyButtonsState();
 
     listEl.innerHTML = state.tasks
       .map((t) => {
@@ -1792,8 +2124,9 @@
 
         const extraBadges = scalePill || inflateBadge ? `<div class="qi-badges-row">${scalePill}${inflateBadge}</div>` : "";
 
-        const customSummary = t.custom_options
-          ? `<div class="task-custom-summary" data-custom-summary-id="${t.id}">${escapeHtml(formatCustomSummary(t.custom_options))}</div>`
+        const customSummaryText = formatCompressionSummary(t);
+        const customSummary = customSummaryText
+          ? `<div class="task-custom-summary" data-custom-summary-id="${t.id}">${escapeHtml(customSummaryText)}</div>`
           : "";
 
         const fallbackBanner = t.fallback_notice
@@ -1823,7 +2156,6 @@
                 <div class="qi-top">
                   <div class="qi-title-wrap">
                     <span class="qi-name" title="${escapeHtml(m.filename)}">${escapeHtml(m.filename)}</span>
-                    ${t.custom_options ? '<span class="custom-dot">独立参数</span>' : ""}
                   </div>
                   <div class="qi-right-controls">
                     <span class="${statusCls}" data-status-badge-id="${t.id}">${statusLabel(t)}</span>
@@ -1914,15 +2246,6 @@
   }
 
   // ==================== 表单同步与实时预览 ====================
-  function updatePresetChipHighlight(opts) {
-    const val = parseFloat(opts.target_value) || 0;
-    const targetMb = (opts.target_unit || "GB") === "GB" ? val * 1024 : val;
-    document.querySelectorAll(".preset-chip").forEach((btn) => {
-      const mb = parseFloat(btn.dataset.mb || "0");
-      btn.classList.toggle("active", Math.abs(mb - targetMb) < 1);
-    });
-  }
-
   function syncFormFromOptions() {
     const o = getActiveOptions();
     document.querySelectorAll(".tab-btn").forEach((b) => {
@@ -1931,13 +2254,7 @@
     $("panel-target-size").classList.toggle("hidden", o.mode !== "target_size");
     $("panel-quality").classList.toggle("hidden", o.mode !== "quality");
 
-    if (document.activeElement !== $("target-value-input")) {
-      $("target-value-input").value = o.target_value;
-    }
-    document.querySelectorAll(".unit-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.unit === o.target_unit);
-    });
-    updatePresetChipHighlight(o);
+    renderDualSliders();
 
     const qRange = $("quality-range");
     qRange.value = o.quality;
@@ -1960,7 +2277,77 @@
 
     state.affinityManualOpen = false;
     updateHwScaleControl();
-    renderScopeBar();
+    updateApplyButtonsState();
+  }
+
+  function renderUnsetPreview(task) {
+    const m = task && task.media ? task.media : null;
+    if (m) {
+      $("cmp-duration").textContent = formatDuration(m.duration_sec);
+      $("cmp-src-size").textContent = formatSize(getMediaSourceSizeMb(m));
+      $("cmp-src-codec").textContent = (m.video_codec || "--").toUpperCase();
+      const srcW = m.display_width || m.width || 0;
+      const srcH = m.display_height || m.height || 0;
+      $("cmp-src-res").textContent = srcW && srcH ? `${srcW} × ${srcH}` : "--";
+      $("cmp-src-fps").textContent = formatFps(m.fps);
+      $("cmp-src-bitrate").textContent = formatBitrate(getMediaSourceVideoBitrateKbps(m, 0));
+      const pa = m.audio_streams && m.audio_streams.length > 0 ? m.audio_streams[0] : null;
+      if (pa) {
+        const chTxt = pa.channels > 0 ? ` · ${pa.channels}ch` : "";
+        const brTxt = pa.bitrate_kbps > 0 ? ` ${Math.round(pa.bitrate_kbps)}k` : "";
+        $("cmp-src-audio").textContent = `${(pa.codec || "AUDIO").toUpperCase()}${brTxt}${chTxt}`;
+      } else {
+        $("cmp-src-audio").textContent = "无音轨";
+      }
+      setStatusBanner("info", "请拖动上方滑条设定目标体积/码率，或切换至「画质优先」模式");
+    } else {
+      $("cmp-duration").textContent = "--:--";
+      $("cmp-src-size").textContent = "--";
+      $("cmp-src-codec").textContent = "--";
+      $("cmp-src-res").textContent = "--";
+      $("cmp-src-fps").textContent = "--";
+      $("cmp-src-bitrate").textContent = "--";
+      $("cmp-src-audio").textContent = "--";
+      setStatusBanner("info", "请先添加视频，再设定压缩参数");
+    }
+
+    const outSizeEl = $("cmp-out-size");
+    outSizeEl.textContent = "--";
+    outSizeEl.className = "";
+    $("cmp-size-delta").className = "delta-badge hidden";
+    $("cmp-out-codec").textContent = "--";
+    $("cmp-out-codec").title = "";
+    $("cmp-out-pipeline").className = "mini-pill hidden";
+    $("cmp-out-bframe").className = "mini-pill hidden";
+    $("cmp-out-avx512").className = "mini-pill hidden";
+    $("cmp-out-affinity").className = "mini-pill hidden";
+    const outResEl = $("cmp-out-res");
+    outResEl.textContent = "--";
+    outResEl.className = "cmp-out";
+    const outFpsEl = $("cmp-out-fps");
+    outFpsEl.textContent = "--";
+    outFpsEl.className = "cmp-out";
+    const outBrEl = $("cmp-out-bitrate");
+    outBrEl.textContent = "--";
+    outBrEl.title = "";
+    outBrEl.className = "cmp-out";
+    const outAudioEl = $("cmp-out-audio");
+    outAudioEl.textContent = "--";
+    outAudioEl.className = "cmp-out";
+
+    const alertsEl = $("plan-alerts");
+    alertsEl.innerHTML = "";
+    alertsEl.classList.add("hidden");
+
+    state.lastAutoCommand = "";
+    if (!state.manualCmdEnabled) {
+      $("cmd-textarea").value = "";
+    }
+    ["cmd-scale-badge", "cmd-bframe-badge", "cmd-avx512-badge", "cmd-affinity-badge"].forEach((id) => {
+      const el = $(id);
+      if (el) el.className = "hw-pill-status hidden";
+    });
+    renderDualSliders();
   }
 
   function schedulePreview() {
@@ -1969,10 +2356,15 @@
   }
 
   async function refreshPreview() {
+    const task = getSelectedTask();
+    if (!task || !isTaskConfigured(task)) {
+      renderUnsetPreview(task);
+      return;
+    }
     const api = getApi();
     if (!api) return;
     try {
-      const plan = await api.preview_plan(state.selectedTaskId, getActiveOptions());
+      const plan = await api.preview_plan(task.id, getActiveOptions());
       renderPlanPreview(plan);
     } catch (err) {
       console.error("preview_plan error:", err);
@@ -1999,13 +2391,17 @@
   }
 
   function renderPlanPreview(plan) {
-    $("preview-target-tag").textContent = plan.is_sample
-      ? "预览基准：1小时 10GB 样本"
-      : `预览视频: ${plan.task_filename}`;
-
     const src = plan.source || {};
     const proj = plan.projected || {};
     const activeOpts = getActiveOptions();
+
+    state.previewMetrics = {
+      sourceSizeMb: Number(src.file_size_mb ?? plan.source_size_mb ?? 10240.0) || 0,
+      sourceVideoBitrateKbps: Number(src.video_bitrate_kbps ?? plan.source_video_bitrate_kbps ?? 0) || 0,
+      durationSec: Number(src.duration_sec ?? plan.duration_sec ?? 0) || 0,
+      audioKbps: Number(plan.audio_kbps ?? proj.audio_kbps ?? 0) || 0,
+    };
+    renderDualSliders();
 
     $("cmp-duration").textContent = formatDuration(src.duration_sec || plan.duration_sec);
     if (proj.output_ext) {
@@ -2376,10 +2772,7 @@
         showToast(payload.errors[0], "error");
       }
       renderQueue();
-      const sel = getSelectedTask();
-      if (!sel || (state.editScope === "task" && !sel.custom_options)) {
-        state.editScope = "global";
-      }
+      syncPreviewMetricsForSelectedTask();
       syncFormFromOptions();
       schedulePreview();
     } else if (event === "task_progress") {
@@ -2641,8 +3034,18 @@
 
     $("btn-start-queue").addEventListener("click", async () => {
       await flushPendingTaskSync();
+      const unsetCount = state.tasks.filter(
+        (t) => t.status === "pending" && !isTaskConfigured(t)
+      ).length;
+      if (unsetCount > 0) {
+        showToast(
+          `还有 ${unsetCount} 个视频尚未设置压缩参数，请单独设置或点击右上角「应用到全部」`,
+          "warn"
+        );
+        return;
+      }
       const customCmd = state.manualCmdEnabled ? $("cmd-textarea").value.trim() : null;
-      const res = await getApi().start_queue(state.options, customCmd, state.selectedTaskId);
+      const res = await getApi().start_queue(state.options, customCmd, state.selectedTaskId, true);
       if (res && !res.ok && res.error) {
         showToast(res.error, "error");
       }
@@ -2674,167 +3077,256 @@
 
       const card = e.target.closest(".task-card");
       if (card) {
+        const nextTaskId = card.dataset.taskId;
+        if (nextTaskId === state.selectedTaskId) return;
         await flushPendingTaskSync();
-        state.selectedTaskId = card.dataset.taskId;
-        const selected = getSelectedTask();
-        state.editScope = selected && selected.custom_options ? "task" : "global";
+        state.selectedTaskId = nextTaskId;
+        state.unsetDisplayMode = "target_size";
+        syncPreviewMetricsForSelectedTask();
         renderQueue();
         syncFormFromOptions();
         schedulePreview();
       }
     });
 
-    // 作用范围切换
-    document.querySelectorAll(".scope-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const nextScope = btn.dataset.scope;
-        if (nextScope === state.editScope) return;
-        await flushPendingTaskSync();
-
-        if (nextScope === "task") {
-          const task = getSelectedTask();
-          if (!task) return;
-          if (task.status === "running") {
-            showToast("正在压制的任务无法修改独立参数", "error");
-            return;
-          }
-          if (!task.custom_options) {
-            task.custom_options = pickTaskOptions(state.options);
-            const res = await getApi().set_task_options(task.id, task.custom_options);
-            if (res && !res.ok) {
-              task.custom_options = null;
-              showToast(res.error || "无法开启独立设置", "error");
-              return;
-            }
-          }
-          state.editScope = "task";
-          renderQueue();
-          syncFormFromOptions();
-          schedulePreview();
-        } else {
-          state.editScope = "global";
-          syncFormFromOptions();
-          schedulePreview();
-        }
-      });
+    // 右上角「应用到全部」按钮
+    $("btn-apply-all")?.addEventListener("click", (e) => {
+      applyCurrentOptionsToAll(e.currentTarget);
     });
 
-    $("btn-reset-task-opts").addEventListener("click", async () => {
-      const task = getSelectedTask();
-      if (!task) return;
-      await flushPendingTaskSync();
-      await getApi().clear_task_options(task.id);
-      task.custom_options = null;
-      state.editScope = "global";
-      renderQueue();
-      syncFormFromOptions();
-      schedulePreview();
-      showToast(`已恢复「${task.media.filename}」使用全局默认设置`);
-    });
-
-    $("btn-apply-to-all").addEventListener("click", async () => {
-      await flushPendingTaskSync();
-      const active = getActiveOptions();
-      Object.assign(state.options, active);
-      await getApi().apply_options_to_all(state.options);
-      state.tasks.forEach((t) => {
-        if (t.status !== "running") t.custom_options = null;
-      });
-      state.editScope = "global";
-      renderQueue();
-      syncFormFromOptions();
-      schedulePreview();
-      showToast("已将当前参数应用到全部待压制视频", "success");
-    });
-
-    // 模式切换 & 目标体积 & 滑块 & 下拉
+    // 模式切换（有视频且切到画质优先时直接按 Q24 初始化；无视频时仅切换空态视图）
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        updateActiveOption({ mode: btn.dataset.mode }, { rerenderQueue: true });
-        syncFormFromOptions();
-      });
-    });
-
-    $("target-value-input").addEventListener("input", (e) => {
-      const val = parseFloat(e.target.value);
-      const safeVal = isNaN(val) ? 0 : val;
-      updateActiveOption({ target_value: safeVal });
-      updatePresetChipHighlight({ ...getActiveOptions(), target_value: safeVal });
-    });
-
-    document.querySelectorAll(".unit-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const nextUnit = btn.dataset.unit;
-        const curOpts = getActiveOptions();
-        if (nextUnit === curOpts.target_unit) return;
-        const cur = Number(curOpts.target_value) || 0;
-        let nextVal = cur;
-        if (nextUnit === "MB" && curOpts.target_unit === "GB") {
-          nextVal = Math.round(cur * 1024);
-        } else if (nextUnit === "GB" && curOpts.target_unit === "MB") {
-          nextVal = Number((cur / 1024).toFixed(2));
+        const nextMode = btn.dataset.mode === "quality" ? "quality" : "target_size";
+        const task = getSelectedTask();
+        if (!task) {
+          state.unsetDisplayMode = nextMode;
+          syncFormFromOptions();
+          return;
         }
-        updateActiveOption({ target_value: nextVal, target_unit: nextUnit }, { rerenderQueue: true });
-        syncFormFromOptions();
+        if (!isTaskConfigured(task)) {
+          if (nextMode === "quality") {
+            updateCurrentVideoOption({ mode: "quality", quality: 24 }, { defaultModeIfUnset: "quality" });
+          } else {
+            state.unsetDisplayMode = "target_size";
+            syncFormFromOptions();
+          }
+          return;
+        }
+        if (getActiveOptions().mode === nextMode) return;
+        if (updateCurrentVideoOption({ mode: nextMode }, { defaultModeIfUnset: nextMode })) {
+          syncFormFromOptions();
+        }
       });
     });
 
-    document.querySelectorAll(".preset-chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        updateActiveOption(
-          { target_value: Number(btn.dataset.val), target_unit: btn.dataset.unit },
-          { rerenderQueue: true }
-        );
-        syncFormFromOptions();
+    // 体积 / 码率互斥单选与标题点击切换主控项
+    $("radio-control-size")?.addEventListener("click", () => switchTargetControl("size"));
+    $("label-control-size")?.addEventListener("click", () => switchTargetControl("size"));
+    $("radio-control-bitrate")?.addEventListener("click", () => switchTargetControl("bitrate"));
+    $("label-control-bitrate")?.addEventListener("click", () => switchTargetControl("bitrate"));
+
+    // 体积 / 码率双滑条拖动（仅作用于当前视频）
+    $("target-size-range")?.addEventListener("input", (e) => {
+      const pct = clampPercent(parseFloat(e.target.value), 50.0);
+      if (
+        updateCurrentVideoOption(
+          { mode: "target_size", target_control: "size", target_size_pct: pct },
+          { defaultModeIfUnset: "target_size" }
+        )
+      ) {
+        renderDualSliders();
+      }
+    });
+
+    $("target-bitrate-range")?.addEventListener("input", (e) => {
+      const pct = clampPercent(parseFloat(e.target.value), 50.0);
+      if (
+        updateCurrentVideoOption(
+          { mode: "target_size", target_control: "bitrate", target_bitrate_pct: pct },
+          { defaultModeIfUnset: "target_size" }
+        )
+      ) {
+        renderDualSliders();
+      }
+    });
+
+    // 点击百分比及具体数值进行精确输入
+    $("target-size-pct-btn")?.addEventListener("click", () => {
+      const task = getSelectedTask();
+      if (!task) return;
+      const computed = isTaskConfigured(task)
+        ? computeDualMetrics(getActiveOptions(), state.previewMetrics)
+        : { sizePct: 50.0 };
+      openInlineEditor(
+        "target-size-pct-btn",
+        "target-size-pct-input",
+        Math.max(0, computed.sizePct).toFixed(2),
+        (raw) => {
+          const cleaned = raw.replace(/%/g, "").trim();
+          const num = parseFloat(cleaned);
+          if (!Number.isFinite(num) || num <= 0) return;
+          const clamped = clampPercent(num, computed.sizePct);
+          if (num < 1 || num > 100) {
+            showToast("体积百分比已限制在 1.00% ~ 100.00% 范围内", "info");
+          }
+          if (
+            updateCurrentVideoOption(
+              { mode: "target_size", target_control: "size", target_size_pct: clamped },
+              { defaultModeIfUnset: "target_size" }
+            )
+          ) {
+            renderDualSliders();
+          }
+        }
+      );
+    });
+
+    $("target-size-val-btn")?.addEventListener("click", () => {
+      const task = getSelectedTask();
+      if (!task) return;
+      const srcMb = state.previewMetrics.sourceSizeMb;
+      if (srcMb <= 0) return;
+      const curMb = isTaskConfigured(task)
+        ? computeDualMetrics(getActiveOptions(), state.previewMetrics).sizeMb
+        : srcMb * 0.5;
+      const defaultUnit = curMb >= 1024 ? "GB" : "MB";
+      const initStr =
+        defaultUnit === "GB" ? `${(curMb / 1024).toFixed(2)}GB` : `${curMb.toFixed(2)}MB`;
+      openInlineEditor("target-size-val-btn", "target-size-val-input", initStr, (raw) => {
+        const m = raw.match(/^\s*([0-9]+(?:\.[0-9]+)?)\s*(gb|g|mb|m)?\s*$/i);
+        if (!m) return;
+        const num = parseFloat(m[1]);
+        if (!Number.isFinite(num) || num <= 0) return;
+        const unitRaw = (m[2] || "").toLowerCase();
+        const isGb = unitRaw ? unitRaw.startsWith("g") : defaultUnit === "GB";
+        const targetMb = isGb ? num * 1024.0 : num;
+        const rawPct = (targetMb / srcMb) * 100.0;
+        const clamped = clampPercent(rawPct, 50.0);
+        if (rawPct < 1 || rawPct > 100) {
+          showToast("目标体积已限制在原文件体积的 1% ~ 100% 范围内", "info");
+        }
+        if (
+          updateCurrentVideoOption(
+            { mode: "target_size", target_control: "size", target_size_pct: clamped },
+            { defaultModeIfUnset: "target_size" }
+          )
+        ) {
+          renderDualSliders();
+        }
       });
     });
 
+    $("target-bitrate-pct-btn")?.addEventListener("click", () => {
+      const task = getSelectedTask();
+      if (!task) return;
+      const computed = isTaskConfigured(task)
+        ? computeDualMetrics(getActiveOptions(), state.previewMetrics)
+        : { bitratePct: 50.0 };
+      openInlineEditor(
+        "target-bitrate-pct-btn",
+        "target-bitrate-pct-input",
+        Math.max(0, computed.bitratePct).toFixed(2),
+        (raw) => {
+          const cleaned = raw.replace(/%/g, "").trim();
+          const num = parseFloat(cleaned);
+          if (!Number.isFinite(num) || num <= 0) return;
+          const clamped = clampPercent(num, computed.bitratePct);
+          if (num < 1 || num > 100) {
+            showToast("码率百分比已限制在 1.00% ~ 100.00% 范围内", "info");
+          }
+          if (
+            updateCurrentVideoOption(
+              { mode: "target_size", target_control: "bitrate", target_bitrate_pct: clamped },
+              { defaultModeIfUnset: "target_size" }
+            )
+          ) {
+            renderDualSliders();
+          }
+        }
+      );
+    });
+
+    $("target-bitrate-val-btn")?.addEventListener("click", () => {
+      const task = getSelectedTask();
+      if (!task) return;
+      const srcKbps = state.previewMetrics.sourceVideoBitrateKbps;
+      if (srcKbps <= 0) return;
+      const curKbps = isTaskConfigured(task)
+        ? computeDualMetrics(getActiveOptions(), state.previewMetrics).videoKbps
+        : srcKbps * 0.5;
+      const initStr = `${(Math.max(0, curKbps) / 1000.0).toFixed(2)}Mbps`;
+      openInlineEditor("target-bitrate-val-btn", "target-bitrate-val-input", initStr, (raw) => {
+        const m = raw.match(/^\s*([0-9]+(?:\.[0-9]+)?)\s*(mbps|m|kbps|k)?\s*$/i);
+        if (!m) return;
+        const num = parseFloat(m[1]);
+        if (!Number.isFinite(num) || num <= 0) return;
+        const unitRaw = (m[2] || "").toLowerCase();
+        const targetKbps = unitRaw.startsWith("k") ? num : num * 1000.0;
+        const rawPct = (targetKbps / srcKbps) * 100.0;
+        const clamped = clampPercent(rawPct, 50.0);
+        if (rawPct < 1 || rawPct > 100) {
+          showToast("目标码率已限制在原视频流码率的 1% ~ 100% 范围内", "info");
+        }
+        if (
+          updateCurrentVideoOption(
+            { mode: "target_size", target_control: "bitrate", target_bitrate_pct: clamped },
+            { defaultModeIfUnset: "target_size" }
+          )
+        ) {
+          renderDualSliders();
+        }
+      });
+    });
+
+    // 画质优先滑条（仅作用于当前视频）
     $("quality-range").addEventListener("input", (e) => {
       const q = Number(e.target.value);
       renderQualityBadge(q);
       updateSliderFill(e.target);
-      updateActiveOption({ quality: q });
+      updateCurrentVideoOption({ mode: "quality", quality: q }, { defaultModeIfUnset: "quality" });
     });
 
+    // 右侧其余参数控件（与上方滑条统一作用域：默认仅作用于当前视频）
     $("encoding-preset-range").addEventListener("input", (e) => {
       const idx = Number(e.target.value);
       const key = ENCODING_PRESET_KEYS[idx] || "balanced";
       renderEncodingPreset(key);
-      updateActiveOption({ encoding_preset: key }, { rerenderQueue: true });
+      updateCurrentVideoOption({ encoding_preset: key });
     });
 
     $("rate-control-select").addEventListener("change", (e) => {
       const key = RATE_CONTROL_HINTS[e.target.value] ? e.target.value : "abr_1pass";
       e.target.title = RATE_CONTROL_HINTS[key];
-      updateActiveOption({ rate_control: key }, { rerenderQueue: true });
+      updateCurrentVideoOption({ rate_control: key });
     });
 
     $("container-select").addEventListener("change", (e) => {
-      updateActiveOption({ output_ext: e.target.value }, { rerenderQueue: true });
+      updateCurrentVideoOption({ output_ext: e.target.value });
     });
     $("resolution-select").addEventListener("change", (e) => {
-      updateActiveOption({ resolution: e.target.value }, { rerenderQueue: true });
+      updateCurrentVideoOption({ resolution: e.target.value });
     });
     $("fps-select").addEventListener("change", (e) => {
-      updateActiveOption({ max_fps: e.target.value }, { rerenderQueue: true });
+      updateCurrentVideoOption({ max_fps: e.target.value });
     });
     $("audio-select").addEventListener("change", (e) => {
-      updateActiveOption({ audio_mode: e.target.value }, { rerenderQueue: true });
+      updateCurrentVideoOption({ audio_mode: e.target.value });
     });
 
     $("hw-scale-checkbox").addEventListener("change", (e) => {
-      updateActiveOption({ enable_hw_scale: Boolean(e.target.checked) });
+      updateCurrentVideoOption({ enable_hw_scale: Boolean(e.target.checked) });
     });
     $("avx512-checkbox").addEventListener("change", (e) => {
-      updateActiveOption({ enable_avx512: Boolean(e.target.checked) }, { rerenderQueue: true });
+      updateCurrentVideoOption({ enable_avx512: Boolean(e.target.checked) });
     });
 
-    // CPU 亲和性（仅 CPU 软编可见）
+    // CPU 亲和性（仅 CPU 软编可见，默认仅作用于当前视频）
     $("affinity-enable-checkbox").addEventListener("change", (e) => {
       const on = Boolean(e.target.checked);
       state.affinityManualOpen = on;
       if (!on) {
-        updateActiveOption({ cpu_affinity: [] }, { rerenderQueue: true });
+        updateCurrentVideoOption({ cpu_affinity: [] });
       }
       updateAffinityControl();
     });
@@ -2843,30 +3335,30 @@
       const checked = Array.from(
         $("affinity-grid").querySelectorAll('input[type="checkbox"]:checked')
       ).map((cb) => Number(cb.value));
-      updateActiveOption({ cpu_affinity: checked }, { rerenderQueue: true });
+      updateCurrentVideoOption({ cpu_affinity: checked });
       updateAffinityControl();
     });
     $("btn-affinity-p").addEventListener("click", () => {
       const cpus = (state.hardware && state.hardware.cpu_core_types && state.hardware.cpu_core_types.p_cpus) || [];
       state.affinityManualOpen = true;
-      updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
+      updateCurrentVideoOption({ cpu_affinity: [...cpus] });
       updateAffinityControl();
     });
     $("btn-affinity-e").addEventListener("click", () => {
       const cpus = (state.hardware && state.hardware.cpu_core_types && state.hardware.cpu_core_types.e_cpus) || [];
       state.affinityManualOpen = true;
-      updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
+      updateCurrentVideoOption({ cpu_affinity: [...cpus] });
       updateAffinityControl();
     });
     $("btn-affinity-all").addEventListener("click", () => {
       const cpus = (state.hardware && state.hardware.logical_cpus) || [];
       state.affinityManualOpen = true;
-      updateActiveOption({ cpu_affinity: [...cpus] }, { rerenderQueue: true });
+      updateCurrentVideoOption({ cpu_affinity: [...cpus] });
       updateAffinityControl();
     });
     $("btn-affinity-clear").addEventListener("click", () => {
       state.affinityManualOpen = false;
-      updateActiveOption({ cpu_affinity: [] }, { rerenderQueue: true });
+      updateCurrentVideoOption({ cpu_affinity: [] });
       updateAffinityControl();
     });
 
@@ -3094,8 +3586,9 @@
       renderHardware();
       renderFfmpegBadge();
       renderAppVersionBadge();
-      syncFormFromOptions();
       renderQueue();
+      syncPreviewMetricsForSelectedTask();
+      syncFormFromOptions();
       await refreshPreview();
 
       state.bootstrapped = true;

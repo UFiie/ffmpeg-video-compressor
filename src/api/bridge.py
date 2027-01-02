@@ -54,8 +54,11 @@ from src.core.planner import (
     ENCODING_PRESETS,
     EncodeOptions,
     build_encode_plan,
+    get_source_size_mb,
+    get_source_video_bitrate_kbps,
     normalize_encoding_preset,
     normalize_rate_control,
+    normalize_target_control,
 )
 from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
 from src.core.runner import FFmpegRunner, ProgressInfo
@@ -76,6 +79,9 @@ VALID_CLOSE_ACTIONS = {"ask", "tray", "exit"}
 
 DEFAULT_PREFERENCES: dict[str, Any] = {
     "mode": "target_size",
+    "target_control": "size",
+    "target_size_pct": 50.0,
+    "target_bitrate_pct": 50.0,
     "target_value": 2.5,
     "target_unit": "GB",
     "quality": 24,
@@ -110,9 +116,60 @@ def _normalize_close_action(raw: Any) -> str:
     val = str(raw or "ask").strip().lower()
     return val if val in VALID_CLOSE_ACTIONS else "ask"
 
+
+def _normalize_percent(raw: Any, default: float = 50.0) -> float:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if val != val:  # NaN
+        return default
+    return max(1.0, min(100.0, val))
+
+
+def _normalize_quality(raw: Any, default: int = 24) -> int:
+    try:
+        val = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return default
+    return max(14, min(36, val))
+
+
+# 仅压缩目标相关的参数键（独立应用时只操作这些键，绝不影响分辨率/帧率/音频/封装/压制速度等其他参数）
+ALL_TARGET_OPTION_KEYS: tuple[str, ...] = (
+    "mode",
+    "target_control",
+    "target_size_pct",
+    "target_bitrate_pct",
+    "target_value",
+    "target_unit",
+    "target_size_mb",
+    "quality",
+)
+
+
+def _extract_target_options(data: dict[str, Any]) -> dict[str, Any]:
+    """仅提取并规范化压缩目标字段（体积/码率模式或画质优先模式）。"""
+    mode = str(data.get("mode") or "target_size").strip().lower()
+    if mode == "quality":
+        return {
+            "mode": "quality",
+            "quality": _normalize_quality(data.get("quality"), 24),
+        }
+    return {
+        "mode": "target_size",
+        "target_control": normalize_target_control(data.get("target_control")),
+        "target_size_pct": _normalize_percent(data.get("target_size_pct"), 50.0),
+        "target_bitrate_pct": _normalize_percent(data.get("target_bitrate_pct"), 50.0),
+    }
+
+
 # 允许按单个视频独立覆盖的参数键（编码器 encoder 与输出目录 output_dir 始终保持全队共用）
 TASK_OPTION_KEYS: tuple[str, ...] = (
     "mode",
+    "target_control",
+    "target_size_pct",
+    "target_bitrate_pct",
     "target_value",
     "target_unit",
     "quality",
@@ -235,27 +292,54 @@ class QueueTask:
 def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> EncodeOptions:
     mode = str(data.get("mode") or "target_size")
     encoder = str(data.get("encoder") or fallback_encoder or "libx265")
+    target_control = normalize_target_control(data.get("target_control"))
 
     target_size_mb: float | None = None
+    target_size_pct: float | None = None
+    target_bitrate_pct: float | None = None
+    target_video_kbps: float | None = None
+
     if mode == "target_size":
         raw_mb = data.get("target_size_mb")
-        if raw_mb is not None and raw_mb != "":
+        raw_size_pct = data.get("target_size_pct")
+        raw_br_pct = data.get("target_bitrate_pct")
+        raw_video_kbps = data.get("target_video_kbps")
+
+        if target_control == "bitrate" and (
+            (raw_br_pct is not None and raw_br_pct != "")
+            or (raw_video_kbps is not None and raw_video_kbps != "")
+        ):
+            if raw_br_pct is not None and raw_br_pct != "":
+                try:
+                    target_bitrate_pct = float(raw_br_pct)
+                except (TypeError, ValueError):
+                    target_bitrate_pct = None
+            elif raw_video_kbps is not None and raw_video_kbps != "":
+                try:
+                    target_video_kbps = float(raw_video_kbps)
+                except (TypeError, ValueError):
+                    target_video_kbps = None
+        elif raw_size_pct is not None and raw_size_pct != "":
+            try:
+                target_size_pct = float(raw_size_pct)
+            except (TypeError, ValueError):
+                target_size_pct = None
+        elif raw_mb is not None and raw_mb != "":
             try:
                 target_size_mb = float(raw_mb)
             except (TypeError, ValueError):
                 target_size_mb = None
-        else:
+        elif data.get("target_value") not in (None, ""):
             try:
                 val = float(data.get("target_value", 2.5))
                 unit = str(data.get("target_unit", "GB")).upper()
                 target_size_mb = val * 1024.0 if unit == "GB" else val
             except (TypeError, ValueError):
                 target_size_mb = None
+        else:
+            target_size_pct = 50.0
 
-    try:
-        quality = int(data.get("quality", 24))
-    except (TypeError, ValueError):
-        quality = 24
+    quality = _normalize_quality(data.get("quality"), 24)
 
     raw_fps = data.get("max_fps")
     max_fps: int | None = None
@@ -281,6 +365,10 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
         encoder=encoder,
         mode=mode,
         target_size_mb=target_size_mb,
+        target_control=target_control,
+        target_size_pct=target_size_pct,
+        target_bitrate_pct=target_bitrate_pct,
+        target_video_kbps=target_video_kbps,
         quality=quality,
         audio_mode=str(data.get("audio_mode") or "smart"),
         resolution=str(data.get("resolution") or "original"),
@@ -762,6 +850,10 @@ class AppBridge:
         prefs["cpu_affinity"] = normalize_cpu_affinity(prefs.get("cpu_affinity"), available_cpus)
         prefs["encoding_preset"] = normalize_encoding_preset(prefs.get("encoding_preset"))
         prefs["rate_control"] = normalize_rate_control(prefs.get("rate_control"))
+        prefs["target_control"] = normalize_target_control(prefs.get("target_control"))
+        prefs["target_size_pct"] = _normalize_percent(prefs.get("target_size_pct"), 50.0)
+        prefs["target_bitrate_pct"] = _normalize_percent(prefs.get("target_bitrate_pct"), 50.0)
+        prefs["quality"] = _normalize_quality(prefs.get("quality"), 24)
         prefs["theme"] = _normalize_theme(prefs.get("theme"))
         prefs["concurrency_mode"] = _normalize_concurrency_mode(prefs.get("concurrency_mode"))
         prefs["close_action"] = _normalize_close_action(prefs.get("close_action"))
@@ -787,11 +879,23 @@ class AppBridge:
                         merged[key] = normalize_encoding_preset(prefs[key])
                     elif key == "rate_control":
                         merged[key] = normalize_rate_control(prefs[key])
+                    elif key == "target_control":
+                        merged[key] = normalize_target_control(prefs[key])
+                    elif key == "target_size_pct":
+                        merged[key] = _normalize_percent(prefs[key], 50.0)
+                    elif key == "target_bitrate_pct":
+                        merged[key] = _normalize_percent(prefs[key], 50.0)
+                    elif key == "quality":
+                        merged[key] = _normalize_quality(prefs[key], 24)
                     else:
                         merged[key] = prefs[key]
             merged["cpu_affinity"] = normalize_cpu_affinity(merged.get("cpu_affinity"), available_cpus)
             merged["encoding_preset"] = normalize_encoding_preset(merged.get("encoding_preset"))
             merged["rate_control"] = normalize_rate_control(merged.get("rate_control"))
+            merged["target_control"] = normalize_target_control(merged.get("target_control"))
+            merged["target_size_pct"] = _normalize_percent(merged.get("target_size_pct"), 50.0)
+            merged["target_bitrate_pct"] = _normalize_percent(merged.get("target_bitrate_pct"), 50.0)
+            merged["quality"] = _normalize_quality(merged.get("quality"), 24)
             merged["theme"] = _normalize_theme(merged.get("theme"))
             merged["concurrency_mode"] = _normalize_concurrency_mode(merged.get("concurrency_mode"))
             merged["close_action"] = _normalize_close_action(merged.get("close_action"))
@@ -1504,10 +1608,13 @@ class AppBridge:
         else:
             out_codec = "H.264"
 
+        source_size_mb_exact = get_source_size_mb(media)
+        source_video_kbps_exact = get_source_video_bitrate_kbps(media, plan.audio_kbps)
+
         size_change_pct: float | None = None
-        if plan.mode == "target_size" and plan.target_size_mb and media.file_size_mb > 0:
+        if plan.mode == "target_size" and plan.target_size_mb and source_size_mb_exact > 0:
             size_change_pct = round(
-                ((plan.target_size_mb - media.file_size_mb) / media.file_size_mb) * 100.0,
+                ((plan.target_size_mb - source_size_mb_exact) / source_size_mb_exact) * 100.0,
                 1,
             )
 
@@ -1523,17 +1630,18 @@ class AppBridge:
         res["task_id"] = task.id if task else None
         res["task_filename"] = media.filename
         res["duration_sec"] = media.duration_sec
-        res["source_size_mb"] = media.file_size_mb
+        res["source_size_mb"] = source_size_mb_exact
+        res["source_video_bitrate_kbps"] = source_video_kbps_exact
         res["source"] = {
             "filename": media.filename,
             "container": src_container,
-            "file_size_mb": media.file_size_mb,
+            "file_size_mb": source_size_mb_exact,
             "duration_sec": media.duration_sec,
             "width": media.display_width,
             "height": media.display_height,
             "fps": media.fps,
             "video_codec": (media.video_codec or "--").upper(),
-            "video_bitrate_kbps": media.video_bitrate_kbps,
+            "video_bitrate_kbps": source_video_kbps_exact,
             "audio_summary": src_audio_summary,
             "has_audio": media.has_audio,
         }
@@ -1546,9 +1654,13 @@ class AppBridge:
             "video_codec": out_codec,
             "encoder": plan.encoder,
             "quality": options.quality,
+            "target_control": plan.target_control,
             "target_size_mb": plan.target_size_mb,
+            "target_size_pct": plan.target_size_pct,
+            "target_bitrate_pct": plan.target_bitrate_pct,
             "size_change_pct": size_change_pct,
             "target_video_kbps": plan.target_video_kbps,
+            "target_video_kbps_exact": plan.target_video_kbps_exact,
             "audio_strategy": plan.audio_strategy,
             "audio_kbps": plan.audio_kbps,
             "scale_mode": plan.scale_mode,
@@ -1633,18 +1745,69 @@ class AppBridge:
         )
         return {"ok": True}
 
-    def apply_options_to_all(self, options_dict: dict[str, Any]) -> dict[str, Any]:
-        """将传入参数设为全局默认，并清除所有非运行中任务的独立覆盖设置。"""
+    def apply_target_to_task(self, task_id: str, target_dict: dict[str, Any]) -> dict[str, Any]:
+        """仅更新当前选中视频的压缩目标（体积/码率及主控方式，或画质目标及模式），不影响其他参数。"""
+        target_patch = _extract_target_options(target_dict or {})
+        updated_task: dict[str, Any] | None = None
         with self._lock:
             for t in self._tasks:
-                if t.status != "running":
-                    t.custom_options = None
-        self.save_preferences(options_dict)
+                if t.id == task_id:
+                    if t.status == "running":
+                        return {"ok": False, "error": "正在压制的任务无法修改压缩目标。"}
+                    merged = dict(t.custom_options) if t.custom_options else {}
+                    for k in ALL_TARGET_OPTION_KEYS:
+                        merged.pop(k, None)
+                    merged.update(target_patch)
+                    t.custom_options = merged
+                    updated_task = t.to_dict()
+                    break
+        if updated_task is None:
+            return {"ok": False, "error": "未找到指定任务。"}
+        return {"ok": True, "task": updated_task, "tasks": self._snapshot_tasks()}
+
+    def apply_target_to_all(self, target_dict: dict[str, Any]) -> dict[str, Any]:
+        """将压缩目标应用到全局默认与所有待处理视频（按各自原始体积/码率同比例计算），不影响其他参数。"""
+        target_patch = _extract_target_options(target_dict or {})
+        applied_count = 0
+        with self._lock:
+            for t in self._tasks:
+                if t.status != "pending":
+                    continue
+                applied_count += 1
+                if t.custom_options:
+                    cleaned = {
+                        k: v for k, v in t.custom_options.items() if k not in ALL_TARGET_OPTION_KEYS
+                    }
+                    t.custom_options = cleaned if cleaned else None
+        saved = self.save_preferences(target_patch)
+        return {
+            "ok": True,
+            "applied_count": applied_count,
+            "preferences": saved.get("preferences", {}),
+            "tasks": self._snapshot_tasks(),
+        }
+
+    def apply_options_to_all(self, options_dict: dict[str, Any]) -> dict[str, Any]:
+        """将传入参数设为全局默认，并显式写入所有待压制视频（按各自原始体积/码率同比例生效），不影响后续新导入视频。"""
+        task_opts = _extract_task_options(options_dict or {})
+        applied_count = 0
+        with self._lock:
+            for t in self._tasks:
+                if t.status == "pending":
+                    t.custom_options = dict(task_opts)
+                    applied_count += 1
+        saved = self.save_preferences(options_dict)
+        tasks_snapshot = self._snapshot_tasks()
         self._emit(
             "queue_updated",
-            {"tasks": self._snapshot_tasks(), "queue_running": self._queue_running},
+            {"tasks": tasks_snapshot, "queue_running": self._queue_running},
         )
-        return {"ok": True}
+        return {
+            "ok": True,
+            "applied_count": applied_count,
+            "preferences": saved.get("preferences", {}),
+            "tasks": tasks_snapshot,
+        }
 
     def reveal_file(self, file_path: str) -> dict[str, Any]:
         """在 Windows 文件资源管理器中定位并选中指定文件。"""
@@ -1712,6 +1875,9 @@ class AppBridge:
     ) -> EncodeOptions:
         effective_dict = dict(global_options_dict)
         if task.custom_options:
+            if "mode" in task.custom_options:
+                for k in ALL_TARGET_OPTION_KEYS:
+                    effective_dict.pop(k, None)
             for key in TASK_OPTION_KEYS:
                 if key in task.custom_options:
                     effective_dict[key] = task.custom_options[key]
@@ -1768,6 +1934,7 @@ class AppBridge:
         options_dict: dict[str, Any],
         custom_command: str | None = None,
         selected_task_id: str | None = None,
+        require_configured: bool = False,
     ) -> dict[str, Any]:
         """启动后台队列压制（支持自动/手动并发与异常降级）。"""
         with self._lock:
@@ -1782,6 +1949,13 @@ class AppBridge:
             pending = [t for t in self._tasks if t.status == "pending"]
             if not pending:
                 return {"ok": False, "error": "队列中没有待压制的视频任务。"}
+            if require_configured:
+                unset_count = sum(1 for t in pending if not t.custom_options)
+                if unset_count > 0:
+                    return {
+                        "ok": False,
+                        "error": f"还有 {unset_count} 个视频尚未设置压缩参数，请单独设置或点击右上角「应用到全部」。",
+                    }
             self._queue_running = True
             self._abort_requested = False
             self._running_task_ids.clear()

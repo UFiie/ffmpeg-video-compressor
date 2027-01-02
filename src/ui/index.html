@@ -450,30 +450,28 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
         <aside class="glass-card params-card" id="config-panel">
           <div class="card-header params-card-header">
             <h2 class="card-title">压缩参数</h2>
-            <span class="preview-label" id="preview-target-tag">预览基准：1小时 10GB 样本</span>
+            <button
+              type="button"
+              id="btn-apply-all"
+              class="target-apply-btn header-apply-btn"
+              disabled
+              title="将当前压缩参数应用到全部待处理视频"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 2H6a2 2 0 0 0-2 2v14"/>
+                <rect x="8" y="6" width="12" height="16" rx="2"/>
+                <path d="M12 11h4M12 15h4"/>
+              </svg>
+              <span class="apply-btn-label">应用到全部</span>
+            </button>
           </div>
 
           <div class="params-body">
-            <!-- 作用范围切换 -->
-            <div class="scope-bar" id="scope-bar">
-              <div class="scope-top-row">
-                <div class="pill-seg" role="tablist" aria-label="参数作用范围">
-                  <button type="button" class="pill-seg-btn scope-btn active" data-scope="global" role="tab">应用到全部</button>
-                  <button type="button" class="pill-seg-btn scope-btn" data-scope="task" id="btn-scope-task" role="tab" disabled>仅当前视频</button>
-                </div>
-                <div class="scope-actions">
-                  <button type="button" class="glass-btn btn-xs-pad hidden" id="btn-reset-task-opts" title="清除该视频的独立参数，恢复使用全局默认">恢复全局</button>
-                  <button type="button" class="glass-btn btn-xs-pad hidden" id="btn-apply-to-all" title="将当前参数设为全局默认，并同步覆盖所有待压制视频">同步到全部</button>
-                </div>
-              </div>
-              <div class="scope-note" id="scope-hint">修改的参数将作用于所有未单独设置的视频（编码器与输出目录全局共用）</div>
-            </div>
-
             <!-- 主模式切换器 -->
             <div class="mode-switcher" role="tablist">
               <button type="button" class="mode-tab tab-btn active" data-mode="target_size" role="tab">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
-                <span>目标体积</span>
+                <span>体积 / 码率</span>
               </button>
               <button type="button" class="mode-tab tab-btn" data-mode="quality" role="tab">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
@@ -481,29 +479,126 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
               </button>
             </div>
 
-            <!-- 模式 A：目标体积 -->
+            <!-- 模式 A：体积 / 码率 -->
             <div class="target-section" id="panel-target-size">
-              <div class="target-row">
-                <label class="field-label" for="target-value-input">期望输出体积</label>
-                <input
-                  type="number"
-                  id="target-value-input"
-                  class="size-input-box tabular"
-                  min="0.1"
-                  step="0.1"
-                  value="2.5"
-                />
-                <div class="pill-seg">
-                  <button type="button" class="pill-seg-btn unit-btn active" data-unit="GB">GB</button>
-                  <button type="button" class="pill-seg-btn unit-btn" data-unit="MB">MB</button>
+              <div class="dual-sliders-col">
+                <!-- 滑条 1：期望输出体积 -->
+                <div class="dual-slider-item is-unset is-disabled" id="size-slider-block" data-control="size">
+                  <div class="dual-slider-head">
+                    <div class="dual-slider-left">
+                      <button
+                        type="button"
+                        class="radio-dot-btn"
+                        id="radio-control-size"
+                        role="radio"
+                        aria-checked="false"
+                        aria-label="以期望输出体积为主控"
+                        title="点击切换为按体积比例控制"
+                      >
+                        <span class="radio-dot-ring"><span class="radio-dot-core"></span></span>
+                      </button>
+                      <span class="dual-slider-title" id="label-control-size">期望输出体积</span>
+                      <button
+                        type="button"
+                        class="inline-edit-trigger dual-slider-pct tabular"
+                        id="target-size-pct-btn"
+                        title="点击精确输入体积百分比 (1% ~ 100%)"
+                      >--</button>
+                      <input
+                        type="text"
+                        inputmode="decimal"
+                        class="inline-edit-input inline-edit-pct tabular hidden"
+                        id="target-size-pct-input"
+                        aria-label="输入期望输出体积百分比"
+                      />
+                    </div>
+                    <div class="dual-slider-right">
+                      <button
+                        type="button"
+                        class="inline-edit-trigger dual-slider-val tabular"
+                        id="target-size-val-btn"
+                        title="点击精确输入目标体积（支持 GB / MB）"
+                      >--</button>
+                      <input
+                        type="text"
+                        class="inline-edit-input inline-edit-val tabular hidden"
+                        id="target-size-val-input"
+                        aria-label="输入期望输出体积数值"
+                      />
+                    </div>
+                  </div>
+                  <div class="dual-slider-track-wrap">
+                    <input
+                      type="range"
+                      id="target-size-range"
+                      class="apple-range dual-range"
+                      min="1"
+                      max="100"
+                      step="0.01"
+                      value="100"
+                      aria-label="期望输出体积百分比"
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <div class="presets-row tabular">
-                <button type="button" class="preset-btn preset-chip" data-val="500" data-unit="MB" data-mb="500">500 MB</button>
-                <button type="button" class="preset-btn preset-chip" data-val="1" data-unit="GB" data-mb="1024">1 GB</button>
-                <button type="button" class="preset-btn preset-chip" data-val="2" data-unit="GB" data-mb="2048">2 GB</button>
-                <button type="button" class="preset-btn preset-chip" data-val="4" data-unit="GB" data-mb="4096">4 GB</button>
+                <!-- 滑条 2：期望输出码率 -->
+                <div class="dual-slider-item is-unset is-disabled" id="bitrate-slider-block" data-control="bitrate">
+                  <div class="dual-slider-head">
+                    <div class="dual-slider-left">
+                      <button
+                        type="button"
+                        class="radio-dot-btn"
+                        id="radio-control-bitrate"
+                        role="radio"
+                        aria-checked="false"
+                        aria-label="以期望输出码率为主控"
+                        title="点击切换为按码率比例控制"
+                      >
+                        <span class="radio-dot-ring"><span class="radio-dot-core"></span></span>
+                      </button>
+                      <span class="dual-slider-title" id="label-control-bitrate">期望输出码率</span>
+                      <button
+                        type="button"
+                        class="inline-edit-trigger dual-slider-pct tabular"
+                        id="target-bitrate-pct-btn"
+                        title="点击精确输入码率百分比 (1% ~ 100%)"
+                      >--</button>
+                      <input
+                        type="text"
+                        inputmode="decimal"
+                        class="inline-edit-input inline-edit-pct tabular hidden"
+                        id="target-bitrate-pct-input"
+                        aria-label="输入期望输出码率百分比"
+                      />
+                    </div>
+                    <div class="dual-slider-right">
+                      <button
+                        type="button"
+                        class="inline-edit-trigger dual-slider-val tabular"
+                        id="target-bitrate-val-btn"
+                        title="点击精确输入目标视频码率（支持 Mbps / kbps）"
+                      >--</button>
+                      <input
+                        type="text"
+                        class="inline-edit-input inline-edit-val tabular hidden"
+                        id="target-bitrate-val-input"
+                        aria-label="输入期望输出码率数值"
+                      />
+                    </div>
+                  </div>
+                  <div class="dual-slider-track-wrap">
+                    <input
+                      type="range"
+                      id="target-bitrate-range"
+                      class="apple-range dual-range"
+                      min="1"
+                      max="100"
+                      step="0.01"
+                      value="100"
+                      aria-label="期望输出码率百分比"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div class="slider-section">
@@ -531,26 +626,28 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
             </div>
 
             <!-- 模式 B：画质优先 -->
-            <div class="slider-section hidden" id="panel-quality">
-              <div class="slider-top">
-                <label class="field-label" for="quality-range">画质值 (Q / CRF)</label>
-                <span class="slider-val-text tabular" id="quality-value-label">24 · 均衡推荐</span>
+            <div class="quality-section hidden" id="panel-quality">
+              <div class="slider-section quality-slider-col">
+                <div class="slider-top">
+                  <label class="field-label" for="quality-range">画质值 (Q / CRF)</label>
+                  <span class="slider-val-text tabular" id="quality-value-label">24 · 均衡推荐</span>
+                </div>
+                <input
+                  type="range"
+                  id="quality-range"
+                  class="apple-range"
+                  min="14"
+                  max="36"
+                  step="1"
+                  value="24"
+                />
+                <div class="slider-ticks tabular">
+                  <span>近无损 / 易膨胀 (14)</span>
+                  <span>均衡推荐 (24)</span>
+                  <span>体积优先 (36)</span>
+                </div>
+                <div class="slider-sub-hint" id="quality-hint">画质优先模式下体积随画面复杂度浮动，当前编码器常用区间 Q22~28。</div>
               </div>
-              <input
-                type="range"
-                id="quality-range"
-                class="apple-range"
-                min="14"
-                max="36"
-                step="1"
-                value="24"
-              />
-              <div class="slider-ticks tabular">
-                <span>近无损 / 易膨胀 (14)</span>
-                <span>均衡推荐 (24)</span>
-                <span>体积优先 (36)</span>
-              </div>
-              <div class="slider-sub-hint" id="quality-hint">画质优先模式下体积随画面复杂度浮动，当前编码器常用区间 Q22~28。</div>
             </div>
 
             <!-- 核心双栏参数区（左对比 + 右控制） -->
@@ -715,7 +812,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
               <svg id="status-banner-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">
                 <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
               </svg>
-              <span id="calc-hint">设定目标体积后将自动反算精准视频码率</span>
+              <span id="calc-hint">请先添加视频，再设定压缩参数</span>
             </div>
 
             <!-- 后端规则告警与错误提示区 -->
