@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 import time
@@ -15,7 +16,18 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import get_subprocess_kwargs
-from .affinity import apply_affinity, get_logical_cpus
+from .affinity import (
+    apply_affinity,
+    get_logical_cpus,
+    get_process_affinity_cpus,
+    normalize_cpu_affinity,
+)
+
+_STDERR_ERROR_RE = re.compile(
+    r"(?i)\b(?:error|invalid|failed|unable|no such|could not|unsupported|not found|permission denied|cannot allocate)\b"
+)
+# 2-pass 第一遍仅做复杂度分析，第二遍通常更慢；以第一遍实测耗时为先验估算第二遍耗时
+_SECOND_PASS_FACTOR = 2.0
 
 
 @dataclass
@@ -108,6 +120,26 @@ def _cleanup_passlog(command: list[str] | None) -> None:
                 item.unlink()
     except OSError:
         pass
+
+
+def _remove_stale_output(path: Path) -> None:
+    """删除本次任务失败/取消后遗留的残缺输出；Windows 上容忍句柄释放延迟。"""
+    for _ in range(3):
+        try:
+            if path.is_file():
+                path.unlink()
+            return
+        except OSError:
+            time.sleep(0.1)
+
+
+def _affinity_poll_interval(elapsed_sec: float) -> float:
+    """亲和性守护轮询间隔：x265 初始化窗口高频，稳定后逐步退避。"""
+    if elapsed_sec < 3.0:
+        return 0.05
+    if elapsed_sec < 15.0:
+        return 0.2
+    return 1.0
 
 
 def _terminate_process(proc: subprocess.Popen[str]) -> bool:
@@ -225,6 +257,7 @@ class FFmpegRunner:
             # 创建与登记在同一把锁内完成，退出清理不会错过刚启动的进程。
             final_cmd = _inject_progress_flags(command)
             stderr_tail: deque[str] = deque(maxlen=60)
+            stderr_errors: deque[str] = deque(maxlen=30)
             t_start = time.perf_counter()
             affinity_error = ""
 
@@ -248,15 +281,19 @@ class FFmpegRunner:
             if not affinity_error and os.name == "nt":
                 # libx265 初始化线程池时会用整个 NUMA 节点的掩码调用
                 # SetThreadGroupAffinity，Windows 会因此自动放大进程亲和性掩码。
-                # 在进程运行期间持续重申进程掩码，确保所有线程被约束在用户选定核心上。
+                # 先读当前掩码做检测，仅在偏离目标集合时重申，避免无谓的写调用。
+                target_mask = set(normalize_cpu_affinity(cpu_affinity, available_cpus))
+
                 def _maintain_affinity() -> None:
                     start = time.perf_counter()
-                    while not affinity_stop.wait(
-                        0.05 if time.perf_counter() - start < 3.0 else 0.5
-                    ):
+                    while True:
+                        if affinity_stop.wait(_affinity_poll_interval(time.perf_counter() - start)):
+                            break
                         if proc.poll() is not None:
                             break
-                        apply_affinity(proc, cpu_affinity, available_cpus)
+                        current = get_process_affinity_cpus(proc)
+                        if current is None or set(current) != target_mask:
+                            apply_affinity(proc, cpu_affinity, available_cpus)
 
                 threading.Thread(target=_maintain_affinity, daemon=True).start()
 
@@ -264,8 +301,11 @@ class FFmpegRunner:
             assert proc.stderr is not None
             for line in proc.stderr:
                 stripped = line.rstrip()
-                if stripped:
-                    stderr_tail.append(stripped)
+                if not stripped:
+                    continue
+                stderr_tail.append(stripped)
+                if _STDERR_ERROR_RE.search(stripped) and stripped not in stderr_errors:
+                    stderr_errors.append(stripped)
 
         stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
         stderr_thread.start()
@@ -361,7 +401,11 @@ class FFmpegRunner:
         if cancelled:
             error_message = "任务已取消"
         elif not success:
-            error_message = "\n".join(list(stderr_tail)[-12:]) or f"FFmpeg 退出码 {return_code}"
+            # 优先保留根因错误行，避免被 FFmpeg 的 banner / 次生警告淹没
+            lines = list(stderr_errors)[-6:] or list(stderr_tail)[-8:]
+            error_message = "\n".join(lines) or f"FFmpeg 退出码 {return_code}"
+            if lines:
+                error_message += f"\n（FFmpeg 退出码 {return_code}）"
 
         if on_progress and (cancelled or (not success and emit_error_progress)):
             on_progress(
@@ -408,23 +452,43 @@ class FFmpegRunner:
         """执行 FFmpeg 命令；支持 2-pass 前置分析遍与全硬件失败回退。"""
         out_path = Path(output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        pre_existed = out_path.is_file()
 
         with self._lock:
             self._cancelled_ids.discard(task_id)
 
         prepass_elapsed = 0.0
         prepass_affinity_error = ""
+        result: RunResult | None = None
         try:
             if first_pass_command:
+                prepass_start = time.perf_counter()
+                prepass_eta_ema: float | None = None
+
                 def _prepass_progress(info: ProgressInfo) -> None:
+                    nonlocal prepass_eta_ema
                     if on_progress is None:
                         return
+                    eta_sec = None
+                    if info.status not in ("cancelled", "error"):
+                        if info.eta_sec is not None:
+                            # 总剩余 = 第一遍剩余 + 预估第二遍耗时（第一遍总耗时 × 经验系数）
+                            first_total_est = (time.perf_counter() - prepass_start) + info.eta_sec
+                            raw_eta = info.eta_sec + first_total_est * _SECOND_PASS_FACTOR
+                            prepass_eta_ema = (
+                                raw_eta
+                                if prepass_eta_ema is None
+                                else prepass_eta_ema * 0.7 + raw_eta * 0.3
+                            )
+                        eta_sec = round(prepass_eta_ema, 1) if prepass_eta_ema is not None else None
+                    elif info.eta_sec is not None:
+                        eta_sec = round(info.eta_sec, 1)
                     on_progress(
                         ProgressInfo(
                             percent=round(info.percent * 0.15, 1),
                             out_time_sec=info.out_time_sec,
                             speed=info.speed,
-                            eta_sec=None,
+                            eta_sec=eta_sec,
                             total_size_bytes=0,
                             total_size_mb=0.0,
                             status=info.status
@@ -447,19 +511,31 @@ class FFmpegRunner:
                 prepass_elapsed = prepass.elapsed_sec
                 prepass_affinity_error = prepass.affinity_error
                 if not prepass.success:
-                    return prepass
+                    result = prepass
+                    return result
+
+                second_speed_ema: float | None = None
 
                 def _second_pass_progress(info: ProgressInfo) -> None:
+                    nonlocal second_speed_ema
                     if on_progress is None:
                         return
+                    if info.status == "running" and info.speed > 0:
+                        second_speed_ema = (
+                            info.speed
+                            if second_speed_ema is None
+                            else second_speed_ema * 0.7 + info.speed * 0.3
+                        )
+                    speed = second_speed_ema or info.speed
+                    eta_sec = info.eta_sec
+                    if info.status == "running" and speed > 0 and duration_sec > info.out_time_sec:
+                        eta_sec = round((duration_sec - info.out_time_sec) / speed, 1)
                     on_progress(
                         ProgressInfo(
                             percent=round(15.0 + info.percent * 0.85, 1),
                             out_time_sec=info.out_time_sec,
-                            speed=info.speed,
-                            eta_sec=round(info.eta_sec, 1)
-                            if info.eta_sec is not None
-                            else None,
+                            speed=round(speed, 2),
+                            eta_sec=eta_sec,
                             total_size_bytes=info.total_size_bytes,
                             total_size_mb=info.total_size_mb,
                             status=info.status,
@@ -491,7 +567,8 @@ class FFmpegRunner:
                 first.affinity_error = prepass_affinity_error or first.affinity_error
 
             if first.success or first.cancelled or not fallback_command:
-                return first
+                result = first
+                return result
 
             # 清理失败产生的残缺/空输出文件
             try:
@@ -516,9 +593,13 @@ class FFmpegRunner:
             retry.fallback_used = True
             retry.fallback_reason = first.error_message
             retry.affinity_error = first.affinity_error or retry.affinity_error
-            return retry
+            result = retry
+            return result
         finally:
             _cleanup_passlog(first_pass_command)
+            # 本次新建的输出若未成功则清理残片；若运行前已存在同名文件则不误删
+            if result is not None and not result.success and not pre_existed:
+                _remove_stale_output(out_path)
             with self._lock:
                 self._cancelled_ids.discard(task_id)
                 self._processes.pop(task_id, None)

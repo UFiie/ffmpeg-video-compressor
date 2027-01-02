@@ -406,7 +406,8 @@ body.is-native-frame .win-controls {
   transition: all 0.15s ease;
 }
 .glass-select.pill { border-radius: 99px; }
-.glass-select.encoder-select { max-width: 220px; text-overflow: ellipsis; }
+.glass-select.encoder-select { max-width: 232px; text-overflow: ellipsis; }
+.glass-select.device-select { max-width: 240px; text-overflow: ellipsis; }
 .glass-select.compact-select { padding: 4px 24px 4px 9px; font-size: 11.5px; }
 .glass-select:hover:not(:disabled) { background: var(--control-hover); }
 .glass-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(29, 111, 255, 0.15); }
@@ -2337,6 +2338,25 @@ body.is-native-frame .win-controls {
 .toast-error {
   border-color: var(--err-border);
   color: var(--err-text);
+}
+
+@media (max-width: 1400px) {
+  .titlebar-right { gap: 6px; }
+}
+
+/* 标题栏空间不足时隐藏文字标签（保留 aria-label / title），把宽度让给设备下拉以完整显示 GPU 名称 */
+@media (max-width: 1340px) {
+  .titlebar-right .tb-label { display: none; }
+}
+
+@media (max-width: 1100px) {
+  .glass-select.device-select { max-width: 204px; }
+  .glass-select.encoder-select { max-width: 184px; }
+}
+
+@media (max-width: 1000px) {
+  .glass-select.device-select { max-width: 160px; }
+  .glass-select.encoder-select { max-width: 140px; }
 }
 
 /* Narrow Window Responsive Guard */
