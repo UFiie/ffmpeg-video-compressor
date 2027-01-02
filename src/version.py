@@ -7,7 +7,7 @@ from __future__ import annotations
 
 APP_NAME = "Velo"
 APP_DISPLAY_NAME = "Velo"
-APP_VERSION = "1.14"
+APP_VERSION = "1.15-rc2"
 APP_TAG = f"v{APP_VERSION}"
 
 GITHUB_REPO = "UFiie/Velo"

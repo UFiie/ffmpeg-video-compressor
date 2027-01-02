@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass, field
@@ -106,6 +107,7 @@ RESOLUTION_LIMITS: dict[str, int] = {
 @dataclass
 class EncodeOptions:
     encoder: str
+    device: str = ""  # ""（未指定/兼容旧行为） | "cpu" | "gpu:<index>"
     mode: str = "target_size"  # "target_size" | "quality"
     target_size_mb: float | None = None
     target_control: str = "size"  # "size" | "bitrate"
@@ -183,6 +185,8 @@ class EncodePlan:
     fallback_command: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    device: str = ""
+    gpu_index: int | None = None
 
     @property
     def is_valid(self) -> bool:
@@ -202,6 +206,191 @@ def get_encoder_vendor(encoder: str) -> str:
     if encoder.endswith("_qsv"):
         return "qsv"
     return "cpu"
+
+
+_GPU_VENDOR_BY_ENCODER_VENDOR: dict[str, str] = {
+    "nvenc": "nvidia",
+    "amf": "amd",
+    "qsv": "intel",
+}
+
+
+def normalize_device_id(raw: Any) -> str:
+    """规范化执行设备标识：'cpu' 或 'gpu:<index>'；空值/非法值返回 ''。"""
+    s = str(raw or "").strip().lower()
+    if s == "cpu":
+        return "cpu"
+    m = re.fullmatch(r"gpu:(\d{1,3})", s)
+    if m:
+        return f"gpu:{int(m.group(1))}"
+    return ""
+
+
+def sanitize_gpu_list(gpus: Any) -> list[dict[str, Any]]:
+    """清洗硬件信息中的 GPU 列表（按全局编号升序），非法条目丢弃。"""
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    if not isinstance(gpus, list):
+        return out
+    for item in gpus:
+        if not isinstance(item, dict):
+            continue
+        raw_idx = item.get("index")
+        if not isinstance(raw_idx, int) or isinstance(raw_idx, bool) or raw_idx < 0 or raw_idx in seen:
+            continue
+        vendor = str(item.get("vendor") or "").strip().lower()
+        if not vendor:
+            continue
+        vendor_idx = item.get("vendor_index")
+        if not isinstance(vendor_idx, int) or isinstance(vendor_idx, bool) or vendor_idx < 0:
+            vendor_idx = 0
+        seen.add(raw_idx)
+        entry: dict[str, Any] = {
+            "index": raw_idx,
+            "vendor": vendor,
+            "vendor_index": vendor_idx,
+            "name": str(item.get("name") or f"{vendor.upper()} GPU"),
+        }
+        dxgi_idx = item.get("dxgi_index")
+        if isinstance(dxgi_idx, int) and not isinstance(dxgi_idx, bool) and dxgi_idx >= 0:
+            entry["dxgi_index"] = dxgi_idx
+        raw_encoders = item.get("encoders")
+        if isinstance(raw_encoders, list):
+            entry["encoders"] = [str(e) for e in raw_encoders if isinstance(e, str) and e]
+        out.append(entry)
+    out.sort(key=lambda g: g["index"])
+    return out
+
+
+def get_device_encoder_candidates(
+    device: Any,
+    gpus: Any,
+    available_encoders: list[str] | None,
+) -> list[str]:
+    """返回指定执行设备（cpu 或 gpu:<index>）支持的可用编码器列表（保持可用列表原顺序）。"""
+    dev = normalize_device_id(device)
+    avail = [str(e) for e in (available_encoders or []) if e]
+    if dev == "cpu":
+        return [e for e in avail if get_encoder_vendor(e) == "cpu"]
+    if dev.startswith("gpu:"):
+        idx = int(dev.split(":", 1)[1])
+        gpu = next((g for g in sanitize_gpu_list(gpus) if g["index"] == idx), None)
+        if gpu is None:
+            return []
+        gpu_vendor = gpu["vendor"]
+        gpu_encoders = gpu.get("encoders")
+        if isinstance(gpu_encoders, list):
+            # 每卡实测结果：仅保留该卡实际支持的硬件编码器（例如核显可能不支持 AV1 编码）
+            allowed = set(gpu_encoders)
+            return [e for e in avail if e in allowed]
+        return [
+            e
+            for e in avail
+            if get_encoder_vendor(e) != "cpu" and _GPU_VENDOR_BY_ENCODER_VENDOR.get(get_encoder_vendor(e)) == gpu_vendor
+        ]
+    return []
+
+
+def default_device_id(gpus: Any, available_encoders: list[str] | None) -> str:
+    """默认执行设备：优先 GPU0（若其有可用编码器），否则按顺序找到首个有可用编码器的 GPU，最后回退 CPU。"""
+    for gpu in sanitize_gpu_list(gpus):
+        dev = f"gpu:{gpu['index']}"
+        if get_device_encoder_candidates(dev, gpus, available_encoders):
+            return dev
+    return "cpu"
+
+
+def infer_device_for_encoder(encoder: str, gpus: Any, available_encoders: list[str] | None) -> str:
+    """根据编码器阵营推断所属设备：CPU 编码器 → 'cpu'；硬件编码器 → 首个同厂商且可用 GPU。"""
+    enc = str(encoder or "")
+    if not enc:
+        return ""
+    vendor = get_encoder_vendor(enc)
+    if vendor == "cpu":
+        return "cpu"
+    gpu_vendor = _GPU_VENDOR_BY_ENCODER_VENDOR.get(vendor, "")
+    fallback = ""
+    for gpu in sanitize_gpu_list(gpus):
+        if gpu["vendor"] != gpu_vendor:
+            continue
+        dev = f"gpu:{gpu['index']}"
+        cands = get_device_encoder_candidates(dev, gpus, available_encoders)
+        if not cands:
+            continue
+        if enc in cands:
+            # 优先选真正支持该编码器的同厂商显卡（多卡能力不同时避免无谓降级）
+            return dev
+        if not fallback:
+            fallback = dev
+    return fallback
+
+
+def recommended_encoder_for_device(
+    device: Any,
+    gpus: Any,
+    available_encoders: list[str] | None,
+    preferred: str = "",
+) -> str:
+    """该设备的推荐编码器：优先 preferred（若属于该设备），其次 HEVC 硬编，最后列表首项。"""
+    cands = get_device_encoder_candidates(device, gpus, available_encoders)
+    if not cands:
+        return ""
+    if preferred and preferred in cands:
+        return preferred
+    for enc in cands:
+        if get_encoder_vendor(enc) != "cpu" and enc.startswith("hevc"):
+            return enc
+    return cands[0]
+
+
+def resolve_device_selection(
+    device: Any,
+    encoder: str,
+    gpus: Any,
+    available_encoders: list[str] | None,
+) -> tuple[str, str]:
+    """按 GPU 列表与可用编码器规范化 (device, encoder) 组合，保证编码器属于所选设备。
+
+    - 未指定/无效设备：优先沿用现有编码器所属设备，否则默认 GPU0（无可用 GPU 时回退 CPU）
+    - 设备不支持当前编码器：自动切换为该设备推荐编码器
+    - GPU 信息缺失（自检中/旧缓存/无 GPU）：尽量保持旧行为，仅在 CPU 设备时限制为 CPU 编码器
+    """
+    gpu_list = sanitize_gpu_list(gpus)
+    avail = [str(e) for e in (available_encoders or []) if e]
+    enc = str(encoder or "")
+    dev = normalize_device_id(device)
+
+    if not avail:
+        return dev, enc
+
+    if gpu_list:
+        has_encoders = bool(get_device_encoder_candidates(dev, gpu_list, avail)) if dev else False
+        if dev != "cpu" and not has_encoders:
+            dev = infer_device_for_encoder(enc, gpu_list, avail) or default_device_id(gpu_list, avail)
+        cands = get_device_encoder_candidates(dev, gpu_list, avail)
+        if not cands:
+            dev = default_device_id(gpu_list, avail)
+            cands = get_device_encoder_candidates(dev, gpu_list, avail)
+        if enc not in cands:
+            enc = recommended_encoder_for_device(dev, gpu_list, avail) or (cands[0] if cands else enc)
+        return dev, enc
+
+    # 无 GPU 信息：兼容旧版本缓存/测试桩
+    cpu_cands = get_device_encoder_candidates("cpu", [], avail)
+    if dev == "cpu":
+        if not enc or enc not in cpu_cands:
+            enc = cpu_cands[0] if cpu_cands else enc
+        return "cpu", enc
+    if dev.startswith("gpu:"):
+        hw_cands = [e for e in avail if get_encoder_vendor(e) != "cpu"]
+        if not hw_cands:
+            return "cpu", (enc if (not cpu_cands or enc in cpu_cands) else cpu_cands[0])
+        if enc not in avail:
+            enc = hw_cands[0]
+        return dev, enc
+    if enc not in avail:
+        enc = avail[0]
+    return "", enc
 
 
 def _round_even(value: float) -> int:
@@ -319,10 +508,13 @@ def _build_video_args(
     avx512_enabled: bool = False,
     encoding_preset: str = "balanced",
     rate_control: str = "abr_1pass",
+    gpu_vendor_index: int | None = None,
 ) -> list[str]:
     """生成 NVENC / AMF / QSV / CPU 四个阵营的视频编码参数。"""
     extra_bf = list(av1_bframe_args) if av1_bframe_args else []
     preset = resolve_vendor_preset(vendor, encoding_preset)
+    # NVENC 多卡：-gpu 指定同厂商内部 GPU 序号（默认 0 时省略，保持命令兼容）
+    nvenc_gpu_args = ["-gpu", str(gpu_vendor_index)] if (vendor == "nvenc" and gpu_vendor_index is not None and gpu_vendor_index > 0) else []
     # CPU 软编的编码器专属参数：AVX-512 汇编优化 + CBR 的 nal-hrd 约束合并为单个参数（x264/x265 均以冒号分隔）
     cpu_param_args: list[str] = []
     if vendor == "cpu" and encoder in ("libx264", "libx265"):
@@ -351,6 +543,7 @@ def _build_video_args(
                 "-bufsize", f"{bufsize}k",
                 "-multipass", "fullres",
                 "-preset", preset,
+                *nvenc_gpu_args,
                 *extra_bf,
             ]
         if vendor == "amf":
@@ -398,7 +591,7 @@ def _build_video_args(
     # quality 模式（画质优先）
     q = int(quality)
     if vendor == "nvenc":
-        return ["-c:v", encoder, "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-preset", preset, *extra_bf]
+        return ["-c:v", encoder, "-rc", "vbr", "-cq", str(q), "-b:v", "0", "-preset", preset, *nvenc_gpu_args, *extra_bf]
     if vendor == "amf":
         return [
             "-c:v", encoder,
@@ -417,9 +610,90 @@ def _build_video_args(
     return ["-c:v", encoder, "-crf", str(q), "-preset", preset, *cpu_param_args]
 
 
+_AMF_D3D11_DEVICE_NAME = "velo_dx"
+_AMF_DEVICE_NAME = "velo_amf"
+
+
+def _amf_device_init_args(
+    vendor: str,
+    gpu: dict[str, Any] | None,
+    gpus: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """AMF 指定编码显卡：FFmpeg 的 AMF 设备本身不支持按序号选卡，需先从指定 DXGI 适配器创建
+    D3D11VA 设备，再由它派生 AMF 设备（AMF 会沿用该 D3D11 设备的适配器）。
+
+    为保持命令简洁，仅在同时满足以下条件时才注入（否则交给 AMF 默认选卡）：
+    1. 机器上有 2 块及以上 AMD 显卡（只有 1 块时 AMF 默认就会用它，无需指定）；
+    2. 所选卡不是 AMF 默认卡（AMD 显卡中 DXGI 序号最小者，即 FFmpeg/AMF 不指定设备时默认使用的那块），
+       且其 DXGI 序号有效且 > 0。
+    """
+    if vendor != "amf" or not gpu or not gpus:
+        return []
+    dxgi = gpu.get("dxgi_index")
+    if not isinstance(dxgi, int) or isinstance(dxgi, bool) or dxgi <= 0:
+        return []
+    amd_gpus = [g for g in gpus if isinstance(g, dict) and g.get("vendor") == "amd"]
+    if len(amd_gpus) < 2:
+        return []
+    amd_dxgis = [
+        g["dxgi_index"]
+        for g in amd_gpus
+        if isinstance(g.get("dxgi_index"), int) and not isinstance(g.get("dxgi_index"), bool)
+    ]
+    if amd_dxgis and dxgi == min(amd_dxgis):
+        # 选中的正是 AMF 默认会使用的 AMD 显卡，无需派生设备
+        return []
+    return [
+        "-init_hw_device",
+        f"d3d11va={_AMF_D3D11_DEVICE_NAME}:{dxgi}",
+        "-init_hw_device",
+        f"amf={_AMF_DEVICE_NAME}@{_AMF_D3D11_DEVICE_NAME}",
+    ]
+
+
+def build_device_select_args(
+    vendor: str,
+    gpu: dict[str, Any] | None,
+    gpus: list[dict[str, Any]] | None,
+) -> tuple[list[str], list[str]]:
+    """返回把编码任务指定到所选 GPU 所需的 (全局参数, 编码器私有参数)；无需指定时均为空列表。
+
+    - QSV：`-qsv_device`（全局，DXGI 序号 > 0 时）
+    - NVENC：`-gpu`（编码器私有选项，同厂商序号 > 0 时；硬件解码的 -hwaccel_device 由调用方处理）
+    - AMF：满足「≥2 块 AMD 卡且非默认卡」时以 d3d11va 派生 amf 设备（全局）
+    编码器探测与正式编码共用此函数，保证“探测通过的卡 = 实际编码用的卡”。
+    """
+    if not gpu:
+        return [], []
+    if vendor == "qsv":
+        # -qsv_device 取 DXGI 适配器序号；旧缓存无 dxgi_index 时退回全局 GPU 编号
+        qsv_dxgi = gpu.get("dxgi_index")
+        qsv_adapter = (
+            int(qsv_dxgi)
+            if isinstance(qsv_dxgi, int) and not isinstance(qsv_dxgi, bool)
+            else int(gpu.get("index") or 0)
+        )
+        return (["-qsv_device", str(qsv_adapter)] if qsv_adapter > 0 else []), []
+    if vendor == "nvenc":
+        vi = int(gpu.get("vendor_index") or 0)
+        return [], (["-gpu", str(vi)] if vi > 0 else [])
+    if vendor == "amf":
+        return _amf_device_init_args(vendor, gpu, gpus), []
+    return [], []
+
+
+def _hwaccel_device_args(vendor: str, gpu: dict[str, Any] | None) -> list[str]:
+    """硬件解码/缩放链路的设备选择参数：仅 NVENC(CUDA) 多卡非默认 GPU 时注入 -hwaccel_device。"""
+    if not gpu or vendor != "nvenc":
+        return []
+    vi = int(gpu.get("vendor_index") or 0)
+    return ["-hwaccel_device", str(vi)] if vi > 0 else []
+
+
 def _build_hw_decode_args(
     vendor: str,
     hw_scale_caps: dict[str, Any] | None,
+    gpu: dict[str, Any] | None = None,
 ) -> tuple[list[str], str] | None:
     """若当前阵营支持全硬件零拷贝管线，返回无缩放直通时的 (input_pre_args, hwaccel_name)。"""
     if not hw_scale_caps or vendor not in ("nvenc", "qsv", "amf"):
@@ -433,7 +707,8 @@ def _build_hw_decode_args(
     hwaccel_fmt = str(cap.get("hwaccel_output_format") or "")
     if not hwaccel or not hwaccel_fmt:
         return None
-    return (["-hwaccel", hwaccel, "-hwaccel_output_format", hwaccel_fmt], hwaccel)
+    pre = ["-hwaccel", hwaccel, *_hwaccel_device_args(vendor, gpu), "-hwaccel_output_format", hwaccel_fmt]
+    return (pre, hwaccel)
 
 
 def _build_hw_scale_pipeline(
@@ -441,6 +716,7 @@ def _build_hw_scale_pipeline(
     target_w: int,
     target_h: int,
     hw_scale_caps: dict[str, Any] | None,
+    gpu: dict[str, Any] | None = None,
 ) -> tuple[list[str], str] | None:
     """若当前阵营支持全硬件缩放，返回 (input_pre_args, vf_expr)，否则返回 None。"""
     if not hw_scale_caps or vendor not in ("nvenc", "qsv", "amf"):
@@ -453,7 +729,7 @@ def _build_hw_scale_pipeline(
     flt = str(cap.get("filter") or "")
     if vendor == "nvenc" and flt == "scale_cuda":
         return (
-            ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+            ["-hwaccel", "cuda", *_hwaccel_device_args(vendor, gpu), "-hwaccel_output_format", "cuda"],
             f"scale_cuda={target_w}:{target_h}",
         )
     if vendor == "qsv" and flt in ("scale_qsv", "vpp_qsv"):
@@ -487,9 +763,13 @@ def _assemble_command(
     rate_control: str = "abr_1pass",
     pass_number: int = 2,
     passlog_prefix: str = "",
+    gpu: dict[str, Any] | None = None,
+    gpus: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    # -cpuflags 属于 FFmpeg 全局选项，必须位于 -i 之前
+    # -cpuflags / -qsv_device / -init_hw_device 属于 FFmpeg 全局选项，必须位于 -i 之前
     global_args = ["-cpuflags", "+avx512"] if avx512_enabled else []
+    sel_global_args, _ = build_device_select_args(vendor, gpu, gpus)
+    global_args = [*global_args, *sel_global_args]
     cmd: list[str] = [ffmpeg_bin, "-hide_banner", *global_args, *pre_input_args, "-i", media.path]
 
     if vf_expr:
@@ -498,6 +778,7 @@ def _assemble_command(
     if options.max_fps and media.fps > options.max_fps:
         cmd.extend(["-r", str(int(options.max_fps))])
 
+    gpu_vendor_index = int(gpu.get("vendor_index") or 0) if (gpu and vendor == "nvenc") else None
     cmd.extend(
         _build_video_args(
             encoder=options.encoder,
@@ -510,6 +791,7 @@ def _assemble_command(
             avx512_enabled=avx512_enabled,
             encoding_preset=options.encoding_preset,
             rate_control=rate_control,
+            gpu_vendor_index=gpu_vendor_index,
         )
     )
     if pass_number == 1:
@@ -560,6 +842,22 @@ def _build_output_path(
     return candidate
 
 
+def _resolve_selected_gpu(
+    device: Any,
+    vendor: str,
+    gpus: Any,
+) -> dict[str, Any] | None:
+    """返回与当前编码器阵营匹配的已选 GPU 信息；CPU 编码、未指定设备或阵营不匹配时返回 None。"""
+    dev = normalize_device_id(device)
+    if not dev.startswith("gpu:") or vendor not in _GPU_VENDOR_BY_ENCODER_VENDOR:
+        return None
+    gpu_vendor = _GPU_VENDOR_BY_ENCODER_VENDOR[vendor]
+    for gpu in sanitize_gpu_list(gpus):
+        if f"gpu:{gpu['index']}" == dev and gpu["vendor"] == gpu_vendor:
+            return gpu
+    return None
+
+
 def build_encode_plan(
     media: MediaInfo,
     options: EncodeOptions,
@@ -569,10 +867,12 @@ def build_encode_plan(
     cpu_avx512: bool = False,
     logical_cpus: list[int] | None = None,
     reserved_output_paths: set[str] | None = None,
+    gpus: list[dict[str, Any]] | None = None,
 ) -> EncodePlan:
     """根据视频元数据与用户配置，反推码率、计算分辨率并生成完整 FFmpeg 命令及回退命令。"""
     ffmpeg_bin = ffmpeg_path or resolve_binary("ffmpeg")
     vendor = get_encoder_vendor(options.encoder)
+    selected_gpu = _resolve_selected_gpu(options.device, vendor, gpus)
     warnings: list[str] = []
     errors: list[str] = []
 
@@ -735,7 +1035,7 @@ def build_encode_plan(
         target_w, target_h = target_res
         sw_vf = f"scale={target_w}:{target_h}:flags=lanczos"
         hw_pipeline = (
-            _build_hw_scale_pipeline(vendor, target_w, target_h, hw_scale_caps)
+            _build_hw_scale_pipeline(vendor, target_w, target_h, hw_scale_caps, gpu=selected_gpu)
             if options.enable_hw_scale
             else None
         )
@@ -747,7 +1047,7 @@ def build_encode_plan(
             scale_filter = sw_vf
             scale_mode = "software"
     elif options.enable_hw_scale:
-        hw_dec = _build_hw_decode_args(vendor, hw_scale_caps)
+        hw_dec = _build_hw_decode_args(vendor, hw_scale_caps, gpu=selected_gpu)
         if hw_dec is not None:
             pre_input_args, hwaccel_name = hw_dec
             scale_mode = "hw_decode"
@@ -805,6 +1105,8 @@ def build_encode_plan(
             avx512_enabled=avx512_enabled,
             rate_control=rate_control,
             passlog_prefix=passlog_prefix,
+            gpu=selected_gpu,
+            gpus=gpus,
         )
         if rate_control == "abr_2pass":
             first_pass_cmd = _assemble_command(
@@ -823,6 +1125,8 @@ def build_encode_plan(
                 rate_control=rate_control,
                 pass_number=1,
                 passlog_prefix=passlog_prefix,
+                gpu=selected_gpu,
+            gpus=gpus,
             )
         # 若主命令走全硬件零拷贝（缩放或直通），预生成软件解码/缩放回退命令供 runner 无缝兜底
         if scale_mode == "hardware" and target_res is not None:
@@ -839,6 +1143,8 @@ def build_encode_plan(
                 hw_zero_copy=False,
                 av1_bframe_args=av1_bframe_args,
                 avx512_enabled=avx512_enabled,
+                gpu=selected_gpu,
+            gpus=gpus,
             )
         elif scale_mode == "hw_decode":
             fallback_cmd = _assemble_command(
@@ -854,6 +1160,8 @@ def build_encode_plan(
                 hw_zero_copy=False,
                 av1_bframe_args=av1_bframe_args,
                 avx512_enabled=avx512_enabled,
+                gpu=selected_gpu,
+            gpus=gpus,
             )
 
     if first_pass_cmd and cmd:
@@ -889,4 +1197,6 @@ def build_encode_plan(
         fallback_command=fallback_cmd,
         warnings=warnings,
         errors=errors,
+        device=normalize_device_id(options.device),
+        gpu_index=int(selected_gpu["index"]) if selected_gpu is not None else None,
     )

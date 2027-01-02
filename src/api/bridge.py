@@ -56,9 +56,11 @@ from src.core.planner import (
     build_encode_plan,
     get_source_size_mb,
     get_source_video_bitrate_kbps,
+    normalize_device_id,
     normalize_encoding_preset,
     normalize_rate_control,
     normalize_target_control,
+    resolve_device_selection,
 )
 from src.core.probe import AudioStreamInfo, MediaInfo, probe_media
 from src.core.runner import FFmpegRunner, ProgressInfo
@@ -91,6 +93,7 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "output_dir": "",
     "output_ext": ".mp4",
     "encoder": "",
+    "device": "",
     "enable_hw_scale": True,
     "enable_avx512": False,
     "cpu_affinity": [],
@@ -164,7 +167,7 @@ def _extract_target_options(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# 允许按单个视频独立覆盖的参数键（编码器 encoder 与输出目录 output_dir 始终保持全队共用）
+# 允许按单个视频独立覆盖的参数键（编码器 encoder、执行设备 device 与输出目录 output_dir 始终保持全队共用）
 TASK_OPTION_KEYS: tuple[str, ...] = (
     "mode",
     "target_control",
@@ -363,6 +366,7 @@ def _build_options_from_dict(data: dict[str, Any], fallback_encoder: str) -> Enc
 
     return EncodeOptions(
         encoder=encoder,
+        device=normalize_device_id(data.get("device")),
         mode=mode,
         target_size_mb=target_size_mb,
         target_control=target_control,
@@ -886,6 +890,7 @@ class AppBridge:
         prefs["theme"] = _normalize_theme(prefs.get("theme"))
         prefs["concurrency_mode"] = _normalize_concurrency_mode(prefs.get("concurrency_mode"))
         prefs["close_action"] = _normalize_close_action(prefs.get("close_action"))
+        prefs["device"] = normalize_device_id(prefs.get("device"))
         return prefs
 
     def save_preferences(self, prefs: dict[str, Any]) -> dict[str, Any]:
@@ -902,6 +907,8 @@ class AppBridge:
                         merged[key] = _normalize_theme(prefs[key])
                     elif key == "close_action":
                         merged[key] = _normalize_close_action(prefs[key])
+                    elif key == "device":
+                        merged[key] = normalize_device_id(prefs[key])
                     elif key == "cpu_affinity":
                         merged[key] = normalize_cpu_affinity(prefs[key], available_cpus)
                     elif key == "encoding_preset":
@@ -928,6 +935,7 @@ class AppBridge:
             merged["theme"] = _normalize_theme(merged.get("theme"))
             merged["concurrency_mode"] = _normalize_concurrency_mode(merged.get("concurrency_mode"))
             merged["close_action"] = _normalize_close_action(merged.get("close_action"))
+            merged["device"] = normalize_device_id(merged.get("device"))
             saved_sec.clear()
             saved_sec.update(merged)
             return dict(merged)
@@ -1019,6 +1027,8 @@ class AppBridge:
                             fallback_hw = dict(self._hardware_info or {})
                             fallback_hw["probing"] = False
                             fallback_hw["probe_error"] = err_msg
+                            if not isinstance(fallback_hw.get("gpus"), list):
+                                fallback_hw["gpus"] = []
                             if not fallback_hw.get("available_encoders"):
                                 fallback_hw["available_encoders"] = ["libx265", "libx264"]
                                 fallback_hw["recommended_encoder"] = "libx265"
@@ -1079,9 +1089,17 @@ class AppBridge:
         prefs = self._load_preferences()
         prefs["concurrency_mode"] = _normalize_concurrency_mode(prefs.get("concurrency_mode"))
         if not hw_needs_probe:
-            if not prefs.get("encoder") or prefs["encoder"] not in hw.get("available_encoders", []):
-                prefs["encoder"] = hw.get("recommended_encoder", "libx265")
+            # 默认执行设备为 GPU0，并保证编码器属于所选设备（CPU 仅显示 CPU 软编，GPU 仅显示该卡支持的编码器）
+            device, encoder = resolve_device_selection(
+                prefs.get("device"),
+                prefs.get("encoder") or "",
+                hw.get("gpus") or [],
+                hw.get("available_encoders", []),
+            )
+            prefs["device"] = device
+            prefs["encoder"] = encoder or hw.get("recommended_encoder", "libx265")
         else:
+            prefs["device"] = normalize_device_id(prefs.get("device"))
             if not prefs.get("encoder"):
                 prefs["encoder"] = hw.get("recommended_encoder", "libx265")
 
@@ -1565,10 +1583,23 @@ class AppBridge:
                     return t
             return self._tasks[0] if self._tasks else None
 
+    def _clamp_options_to_device(self, options: EncodeOptions) -> EncodeOptions:
+        """按当前硬件信息校正执行设备与编码器组合（设备默认 GPU0，编码器必须属于所选设备）。"""
+        hw = self._hardware_info or {}
+        device, encoder = resolve_device_selection(
+            options.device,
+            options.encoder,
+            hw.get("gpus") or [],
+            hw.get("available_encoders") or [],
+        )
+        options.device = device
+        options.encoder = encoder
+        return options
+
     def preview_plan(self, task_id: str | None, options_dict: dict[str, Any]) -> dict[str, Any]:
         """根据当前配置和选中任务（无任务时用 1 小时 10GB 虚拟样本）计算码率与命令预览。"""
         fallback_enc = (self._hardware_info or {}).get("recommended_encoder", "libx265")
-        options = _build_options_from_dict(options_dict, fallback_enc)
+        options = self._clamp_options_to_device(_build_options_from_dict(options_dict, fallback_enc))
         task = self._find_task(task_id)
 
         is_sample = False
@@ -1603,6 +1634,7 @@ class AppBridge:
         hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
         av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
         cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
+        gpus = (self._hardware_info or {}).get("gpus") or []
         logical_cpus, affinity_note = get_logical_cpus()
         plan = build_encode_plan(
             media,
@@ -1611,9 +1643,11 @@ class AppBridge:
             av1_bframe_caps=av1_bframe_caps,
             cpu_avx512=cpu_avx512,
             logical_cpus=logical_cpus,
+            gpus=gpus,
         )
         res = plan.to_dict()
         res["cpu_avx512"] = cpu_avx512
+        res["device"] = options.device
         res["encoding_preset"] = plan.encoding_preset
         res["rate_control"] = plan.rate_control
         res["logical_cpus"] = logical_cpus
@@ -1697,6 +1731,8 @@ class AppBridge:
             "av1_bframes_enabled": plan.av1_bframes_enabled,
             "avx512_enabled": plan.avx512_enabled,
             "affinity_cpus": plan.affinity_cpus,
+            "device": options.device,
+            "gpu_index": plan.gpu_index,
         }
         return res
 
@@ -1910,7 +1946,7 @@ class AppBridge:
             for key in TASK_OPTION_KEYS:
                 if key in task.custom_options:
                     effective_dict[key] = task.custom_options[key]
-        return _build_options_from_dict(effective_dict, fallback_encoder)
+        return self._clamp_options_to_device(_build_options_from_dict(effective_dict, fallback_encoder))
 
     def compute_effective_concurrency(
         self,
@@ -1936,6 +1972,7 @@ class AppBridge:
         hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
         av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
         cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
+        gpus = (self._hardware_info or {}).get("gpus") or []
         logical_cpus, _ = get_logical_cpus()
 
         for task in pending_tasks:
@@ -1950,6 +1987,7 @@ class AppBridge:
                 av1_bframe_caps=av1_bframe_caps,
                 cpu_avx512=cpu_avx512,
                 logical_cpus=logical_cpus,
+                gpus=gpus,
             )
             # 走全硬件零拷贝管线（hardware / hw_decode）时保持 1 路，避免抢占已吃满的单个硬编引擎
             is_cpu_or_sw_path = (plan.vendor == "cpu") or (plan.scale_mode in ("software", "none"))
@@ -1990,10 +2028,17 @@ class AppBridge:
             self._running_task_ids.clear()
             self._degraded_to_single = False
 
-        fallback_enc = (self._hardware_info or {}).get("recommended_encoder", "libx265")
+        hw = self._hardware_info or {}
+        fallback_enc = hw.get("recommended_encoder", "libx265")
         global_options_dict = dict(options_dict)
-        if not global_options_dict.get("encoder"):
-            global_options_dict["encoder"] = fallback_enc
+        dev, enc = resolve_device_selection(
+            global_options_dict.get("device"),
+            global_options_dict.get("encoder") or fallback_enc,
+            hw.get("gpus") or [],
+            hw.get("available_encoders") or [],
+        )
+        global_options_dict["device"] = dev
+        global_options_dict["encoder"] = enc or fallback_enc
         global_options_dict["concurrency_mode"] = _normalize_concurrency_mode(
             global_options_dict.get("concurrency_mode")
         )
@@ -2055,6 +2100,7 @@ class AppBridge:
                 hw_scale_caps = (self._hardware_info or {}).get("hw_scale")
                 av1_bframe_caps = (self._hardware_info or {}).get("av1_bframes")
                 cpu_avx512 = bool((self._hardware_info or {}).get("cpu_avx512", False))
+                gpus = (self._hardware_info or {}).get("gpus") or []
                 logical_cpus, _ = get_logical_cpus()
                 with self._lock:
                     plan = build_encode_plan(
@@ -2065,6 +2111,7 @@ class AppBridge:
                         cpu_avx512=cpu_avx512,
                         logical_cpus=logical_cpus,
                         reserved_output_paths=set(self._reserved_output_paths),
+                        gpus=gpus,
                     )
                     if plan.is_valid and plan.output_path:
                         reserved_key = os.path.normcase(str(Path(plan.output_path).resolve()))

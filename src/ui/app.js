@@ -77,6 +77,7 @@
     queueRunning: false,
     options: {
       encoder: "",
+      device: "",
       mode: "target_size",
       target_control: "size",
       target_size_pct: 50.0,
@@ -282,6 +283,96 @@
     if (encoder.endsWith("_amf")) return "amf";
     if (encoder.endsWith("_qsv")) return "qsv";
     return "cpu";
+  }
+
+  // ==================== 执行设备（GPU / CPU）====================
+  function getGpuList(hw) {
+    const list = hw && Array.isArray(hw.gpus) ? hw.gpus : [];
+    return list
+      .filter((g) => g && Number.isInteger(g.index) && g.vendor)
+      .slice()
+      .sort((a, b) => a.index - b.index);
+  }
+
+  function normalizeDeviceId(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "cpu") return "cpu";
+    const m = /^gpu:(\d{1,3})$/.exec(s);
+    return m ? `gpu:${parseInt(m[1], 10)}` : "";
+  }
+
+  // 指定设备支持的可用编码器：CPU → 软件编码器；GPUi → 该卡实测支持的硬件编码器（均仅返回本机实测可用的）
+  function getDeviceEncoders(device, hw = state.hardware) {
+    const details = (hw && hw.details) || [];
+    const available = details.filter((d) => d && d.available);
+    const dev = normalizeDeviceId(device);
+    if (dev === "cpu") return available.filter((d) => !d.is_hardware);
+    if (!dev.startsWith("gpu:")) return [];
+    const idx = parseInt(dev.split(":")[1], 10);
+    const gpu = getGpuList(hw).find((g) => g.index === idx);
+    if (!gpu) return [];
+    // 优先使用每卡实测的编码器列表（同厂商不同 GPU 能力可能不同，例如核显不支持 AV1 编码）；旧缓存回退按厂商过滤
+    if (Array.isArray(gpu.encoders)) {
+      const allowed = new Set(gpu.encoders);
+      return available.filter((d) => d.is_hardware && allowed.has(d.encoder));
+    }
+    return available.filter((d) => d.is_hardware && d.vendor === gpu.vendor);
+  }
+
+  function defaultDeviceForHardware(hw) {
+    for (const gpu of getGpuList(hw)) {
+      const dev = `gpu:${gpu.index}`;
+      if (getDeviceEncoders(dev, hw).length > 0) return dev;
+    }
+    return "cpu";
+  }
+
+  function recommendedEncoderForDevice(device, hw = state.hardware) {
+    const encoders = getDeviceEncoders(device, hw);
+    if (encoders.length === 0) return "";
+    const hwRec = hw && hw.recommended_encoder;
+    if (hwRec && encoders.some((d) => d.encoder === hwRec)) return hwRec;
+    return encoders[0].encoder;
+  }
+
+  // 规范化当前设备与编码器：默认 GPU0；编码器必须属于所选设备，否则自动切换为该设备推荐编码器
+  function ensureDeviceAndEncoder(hw) {
+    if (!hw || !Array.isArray(hw.details) || hw.details.length === 0) return;
+    const gpus = getGpuList(hw);
+    let device = normalizeDeviceId(state.options.device);
+    if (!device) {
+      const current = hw.details.find((d) => d.encoder === state.options.encoder);
+      if (current) {
+        if (!current.is_hardware) {
+          device = "cpu";
+        } else {
+          const matchGpu = gpus.find(
+            (g) => g.vendor === current.vendor && getDeviceEncoders(`gpu:${g.index}`, hw).length > 0
+          );
+          if (matchGpu) device = `gpu:${matchGpu.index}`;
+        }
+      }
+      if (!device) device = defaultDeviceForHardware(hw);
+    }
+    if (device.startsWith("gpu:") && getDeviceEncoders(device, hw).length === 0) {
+      device = defaultDeviceForHardware(hw);
+    }
+    const encoderList = getDeviceEncoders(device, hw).map((d) => d.encoder);
+    let encoder = state.options.encoder;
+    if (!encoder || !encoderList.includes(encoder)) {
+      encoder = recommendedEncoderForDevice(device, hw) || encoderList[0] || "libx265";
+    }
+    state.options.device = device;
+    state.options.encoder = encoder;
+  }
+
+  function deviceDisplayLabel(device, hw = state.hardware) {
+    const dev = normalizeDeviceId(device);
+    if (dev === "cpu") return "CPU";
+    if (!dev.startsWith("gpu:")) return "";
+    const idx = parseInt(dev.split(":")[1], 10);
+    const gpu = getGpuList(hw).find((g) => g.index === idx);
+    return gpu ? `GPU${gpu.index} · ${gpu.name}` : "";
   }
 
   function vendorFriendlyName(vendor) {
@@ -1022,6 +1113,49 @@
     el.title = dir || "默认与源文件同目录";
   }
 
+  function renderDeviceSelectProbing() {
+    const select = $("device-select");
+    if (!select) return;
+    select.innerHTML = "";
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "正在检测设备……";
+    select.appendChild(opt);
+    select.disabled = true;
+  }
+
+  function renderDeviceSelect(hw) {
+    const select = $("device-select");
+    if (!select) return;
+    select.innerHTML = "";
+    const gpus = getGpuList(hw);
+    const devices = gpus.map((gpu) => ({
+      value: `gpu:${gpu.index}`,
+      label: `GPU${gpu.index} · ${gpu.name || "GPU"}`,
+      disabled: getDeviceEncoders(`gpu:${gpu.index}`, hw).length === 0,
+    }));
+    devices.push({
+      value: "cpu",
+      label: "CPU · 软件编码",
+      disabled: getDeviceEncoders("cpu", hw).length === 0,
+    });
+    devices.forEach((item) => {
+      const opt = document.createElement("option");
+      opt.value = item.value;
+      opt.textContent = item.disabled ? `${item.label}（无可用编码器）` : item.label;
+      opt.title = opt.textContent;
+      opt.disabled = item.disabled;
+      select.appendChild(opt);
+    });
+    select.value = state.options.device;
+    if (select.value !== state.options.device) {
+      state.options.device = "cpu";
+      select.value = "cpu";
+    }
+    select.title = `执行设备：${deviceDisplayLabel(state.options.device, hw) || "CPU"}（默认 GPU0）`;
+    select.disabled = false;
+  }
+
   function renderHardware() {
     const hw = state.hardware;
     const select = $("encoder-select");
@@ -1036,6 +1170,7 @@
       opt.textContent = "正在检测硬件能力……";
       select.appendChild(opt);
       select.disabled = true;
+      renderDeviceSelectProbing();
       document.querySelectorAll(".codec-pill").forEach((btn) => {
         btn.disabled = true;
         btn.classList.remove("active");
@@ -1047,42 +1182,36 @@
       return;
     }
 
+    // 默认 GPU0；编码器下拉仅显示当前所选设备支持的编码器
+    ensureDeviceAndEncoder(hw);
+    renderDeviceSelect(hw);
+
     select.disabled = false;
-    const details = hw.details || [];
-    const hwGroup = document.createElement("optgroup");
-    hwGroup.label = "可用硬件编码器";
-    const cpuGroup = document.createElement("optgroup");
-    cpuGroup.label = "CPU 软编兜底";
-    const unavailableGroup = document.createElement("optgroup");
-    unavailableGroup.label = "本机不可用";
+    const deviceEncoders = getDeviceEncoders(state.options.device, hw);
+    const group = document.createElement("optgroup");
+    group.label = state.options.device === "cpu"
+      ? "CPU 软件编码器"
+      : `${deviceDisplayLabel(state.options.device, hw) || "GPU"} 支持的编码器`;
 
     const vendorTag = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel", cpu: "CPU" };
+    const deviceRec = recommendedEncoderForDevice(state.options.device, hw);
 
-    details.forEach((item) => {
+    deviceEncoders.forEach((item) => {
       const opt = document.createElement("option");
       opt.value = item.encoder;
       const label = `${item.encoder} [${vendorTag[item.vendor] || item.vendor} · ${item.codec.toUpperCase()}]`;
-      if (item.available) {
-        opt.textContent = item.encoder === hw.recommended_encoder ? `★ ${label}` : label;
-        if (item.is_hardware) hwGroup.appendChild(opt);
-        else cpuGroup.appendChild(opt);
-      } else {
-        opt.textContent = `${label} (不可用)`;
-        opt.disabled = true;
-        unavailableGroup.appendChild(opt);
-      }
+      opt.textContent = item.encoder === deviceRec ? `★ ${label}` : label;
+      group.appendChild(opt);
     });
 
-    if (hwGroup.children.length > 0) select.appendChild(hwGroup);
-    if (cpuGroup.children.length > 0) select.appendChild(cpuGroup);
-    if (unavailableGroup.children.length > 0) select.appendChild(unavailableGroup);
-
-    const availableList = hw.available_encoders || [];
-    if (
-      !state.options.encoder ||
-      (availableList.length > 0 && !availableList.includes(state.options.encoder))
-    ) {
-      state.options.encoder = hw.recommended_encoder || availableList[0] || "libx265";
+    if (deviceEncoders.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = state.options.encoder || "";
+      opt.textContent = "当前设备暂无可用编码器";
+      opt.disabled = true;
+      select.appendChild(opt);
+    } else {
+      select.appendChild(group);
     }
     select.value = state.options.encoder;
 
@@ -1095,13 +1224,13 @@
 
   function updateCodecPills() {
     const hw = state.hardware;
-    const details = (hw && hw.details) || [];
-    const activeItem = details.find((d) => d.encoder === state.options.encoder);
+    const deviceEncoders = getDeviceEncoders(state.options.device, hw);
+    const activeItem = deviceEncoders.find((d) => d.encoder === state.options.encoder);
     const activeCodec = activeItem ? activeItem.codec : "";
 
     document.querySelectorAll(".codec-pill").forEach((btn) => {
       const codec = btn.dataset.codec;
-      const hasAvailable = details.some((d) => d.codec === codec && d.available);
+      const hasAvailable = deviceEncoders.some((d) => d.codec === codec);
       btn.disabled = !hasAvailable;
       btn.classList.toggle("active", codec === activeCodec);
     });
@@ -1503,7 +1632,7 @@
   // ==================== 应用版本气泡与自动更新弹窗 ====================
   function renderAppVersionBadge() {
     const info = state.appInfo;
-    const tag = (info && info.current_tag) || "v1.14";
+    const tag = (info && info.current_tag) || "v1.15-rc2";
     const ready = info && info.ready_update;
 
     const titleVer = $("app-title-version");
@@ -1558,7 +1687,7 @@
     const lockedByQueue = state.queueRunning || state.ffmpegUpdating;
 
     const curVerEl = $("app-cur-version");
-    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.14";
+    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.15-rc2";
 
     const modePill = $("app-mode-pill");
     if (modePill) {
@@ -2662,15 +2791,7 @@
     state.hardware = hw;
     state.hardwareProbing = Boolean(hw.probing);
 
-    // 仅在用户未主动切换编码器且当前编码器不可用时，采用推荐编码器，绝不覆盖用户修改的其他参数
-    const avail = hw.available_encoders || [];
-    if (
-      !state.userTouchedEncoder &&
-      (!state.options.encoder || (avail.length > 0 && !avail.includes(state.options.encoder)))
-    ) {
-      state.options.encoder = hw.recommended_encoder || avail[0] || "libx265";
-    }
-
+    // 由 renderHardware → ensureDeviceAndEncoder 统一校正设备（默认 GPU0）与设备支持的编码器
     renderHardware();
     schedulePreview();
 
@@ -2947,7 +3068,8 @@
           const needNotify = state.hardwareProbing;
           state.hardware = hw;
           state.hardwareProbing = false;
-          state.options.encoder = hw.recommended_encoder;
+          // 清空编码器后由 renderHardware 按当前所选设备自动选中该设备的推荐编码器
+          state.options.encoder = "";
           renderHardware();
           schedulePreview();
           if (needNotify) {
@@ -2982,6 +3104,16 @@
       }
     });
 
+    // 执行设备下拉：切换后编码器菜单仅保留该设备支持的编码器
+    $("device-select").addEventListener("change", (e) => {
+      const device = normalizeDeviceId(e.target.value) || "cpu";
+      state.options.device = device;
+      state.options.encoder = recommendedEncoderForDevice(device, state.hardware) || state.options.encoder;
+      renderHardware();
+      getApi()?.save_preferences({ device: state.options.device, encoder: state.options.encoder }).catch(() => {});
+      schedulePreview();
+    });
+
     // 编码器下拉 & 格式胶囊切换
     $("encoder-select").addEventListener("change", (e) => {
       state.userTouchedEncoder = true;
@@ -2993,8 +3125,7 @@
     document.querySelectorAll(".codec-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
         const codec = btn.dataset.codec;
-        const details = (state.hardware && state.hardware.details) || [];
-        const match = details.find((d) => d.codec === codec && d.available);
+        const match = getDeviceEncoders(state.options.device, state.hardware).find((d) => d.codec === codec);
         if (match) {
           state.userTouchedEncoder = true;
           state.options.encoder = match.encoder;

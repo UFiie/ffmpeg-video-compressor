@@ -7,7 +7,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Velo v1.14 — 硬件加速视频精准压制</title>
+  <title>Velo v1.15-rc2 — 硬件加速视频精准压制</title>
   <link rel="icon" type="image/png" href="app_icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -145,7 +145,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="modal-info-row">
             <span class="modal-info-label">当前版本</span>
             <span class="modal-info-val tabular">
-              <strong id="app-cur-version">v1.14</strong>
+              <strong id="app-cur-version">v1.15-rc2</strong>
               <span class="mini-pill mini-pill-hw" id="app-mode-pill">便携版</span>
             </span>
           </div>
@@ -227,7 +227,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="app-icon" aria-hidden="true">
             <img src="app_icon.png" alt="" class="app-icon-img" />
           </div>
-          <span class="app-name">Velo <span class="tabular" id="app-title-version">v1.14</span></span>
+          <span class="app-name">Velo <span class="tabular" id="app-title-version">v1.15-rc2</span></span>
         </div>
 
         <button
@@ -264,6 +264,14 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
       <div class="titlebar-drag-spacer" id="titlebar-drag-spacer" title="按住拖动窗口，双击最大化/还原"></div>
 
       <div class="titlebar-right">
+        <label for="device-select" class="tb-label">执行设备</label>
+        <div class="glass-select-wrap">
+          <select id="device-select" class="glass-select pill device-select" aria-label="执行设备" title="选择执行压制任务的设备（默认 GPU0）"></select>
+          <span class="glass-select-chevron" aria-hidden="true">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </span>
+        </div>
+
         <label for="encoder-select" class="tb-label">硬件编码器</label>
         <div class="glass-select-wrap">
           <select id="encoder-select" class="glass-select pill encoder-select" aria-label="硬件编码器"></select>
@@ -353,7 +361,7 @@ Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
           <div class="pop-item-left">
             <span class="pop-item-title">版本号</span>
             <span class="pop-item-val tabular" id="info-app-val">
-              <span id="info-app-ver">v1.14</span>
+              <span id="info-app-ver">v1.15-rc2</span>
               <span class="pop-tag" id="info-app-tag">便携版</span>
             </span>
           </div>

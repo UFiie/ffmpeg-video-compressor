@@ -23,7 +23,7 @@ from .affinity import affinity_supported, get_cpu_core_types, get_logical_cpus
 from .config_store import get_config_path, load_config, update_config_section
 
 # 缓存结构版本号：新增硬件能力字段或调整探测参数时递增，自动触发旧 config.json 重测
-CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 7
 # AVX-512 实测逻辑版本号：探测命令变更时递增
 AVX512_PROBE_LOGIC_VERSION = 1
 
@@ -217,11 +217,21 @@ def _run_cancellable_probe(
             cancellation.unregister(proc)
 
 
-def detect_physical_gpu_vendors() -> tuple[set[str] | None, float, str]:
-    """通过 Windows SetupAPI 枚举当前存在的物理显示设备厂商（零子进程）；异常或空结果返回 None 以回退全量探测。"""
-    t0 = time.perf_counter()
+# Windows SetupAPI 设备属性常量
+_SPDRP_DEVICEDESC = 0x00000000
+_SPDRP_HARDWAREID = 0x00000001
+
+
+def _enumerate_display_adapters_setupapi() -> tuple[list[dict[str, Any]], str]:
+    """通过 Windows SetupAPI 枚举当前存在的显示适配器（零子进程）。
+
+    返回 (gpus, method)：每项含 index（全局 GPU 编号，从 0 起）、vendor（nvidia/amd/intel）、
+    vendor_index（同厂商内部序号，供 NVENC -gpu 等按厂商计数的设备选择使用）、name（显卡名称）
+    与 pci_id（VEN:DEV，用于与 DXGI 适配器序号对应）。
+    仅保留可识别的 NVIDIA / AMD / Intel 物理显卡，虚拟显示设备与未知厂商自动忽略。
+    """
     if os.name != "nt":
-        return None, round((time.perf_counter() - t0) * 1000, 2), "unsupported_os"
+        return [], "unsupported_os"
 
     try:
         from ctypes import wintypes
@@ -250,7 +260,6 @@ def detect_physical_gpu_vendors() -> tuple[set[str] | None, float, str]:
             (ctypes.c_ubyte * 8)(0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18),
         )
         DIGCF_PRESENT = 0x00000002
-        SPDRP_HARDWAREID = 0x00000001
         INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
         setupapi = ctypes.windll.setupapi
@@ -282,9 +291,10 @@ def detect_physical_gpu_vendors() -> tuple[set[str] | None, float, str]:
 
         hdev = setupapi.SetupDiGetClassDevsW(ctypes.byref(guid_display), None, None, DIGCF_PRESENT)
         if not hdev or hdev == INVALID_HANDLE_VALUE:
-            return None, round((time.perf_counter() - t0) * 1000, 2), "setupapi_invalid_handle"
+            return [], "setupapi_invalid_handle"
 
-        vendors: set[str] = set()
+        gpus: list[dict[str, Any]] = []
+        vendor_counts: dict[str, int] = {}
         try:
             idx = 0
             while True:
@@ -293,12 +303,16 @@ def detect_physical_gpu_vendors() -> tuple[set[str] | None, float, str]:
                 if not setupapi.SetupDiEnumDeviceInfo(hdev, idx, ctypes.byref(dev_info)):
                     break
                 idx += 1
+
+                # 1) 从硬件 ID 中的 PCI Vendor/Device ID 识别显卡厂商，未识别的设备（虚拟显卡/核显占位等）跳过
+                vendor = ""
+                pci_id = ""
                 buf = ctypes.create_unicode_buffer(2048)
                 req_size = wintypes.DWORD(0)
                 if setupapi.SetupDiGetDeviceRegistryPropertyW(
                     hdev,
                     ctypes.byref(dev_info),
-                    SPDRP_HARDWAREID,
+                    _SPDRP_HARDWAREID,
                     None,
                     buf,
                     ctypes.sizeof(buf),
@@ -310,24 +324,175 @@ def detect_physical_gpu_vendors() -> tuple[set[str] | None, float, str]:
                             continue
                         m = re.search(r"VEN_([0-9A-Fa-f]{4})", hwid)
                         if m:
-                            vendor = _PCI_VENDOR_MAP.get(m.group(1).upper())
+                            vendor = _PCI_VENDOR_MAP.get(m.group(1).upper(), "")
                             if vendor:
-                                vendors.add(vendor)
+                                d = re.search(r"DEV_([0-9A-Fa-f]{4})", hwid)
+                                if d:
+                                    pci_id = f"{m.group(1).upper()}:{d.group(1).upper()}"
+                                break
+                if not vendor:
+                    continue
+
+                # 2) 读取设备描述作为显卡名称（如 "AMD Radeon(TM) Graphics" / "NVIDIA GeForce RTX ..."）
+                name = ""
+                desc_buf = ctypes.create_unicode_buffer(1024)
+                req_desc = wintypes.DWORD(0)
+                if setupapi.SetupDiGetDeviceRegistryPropertyW(
+                    hdev,
+                    ctypes.byref(dev_info),
+                    _SPDRP_DEVICEDESC,
+                    None,
+                    desc_buf,
+                    ctypes.sizeof(desc_buf),
+                    ctypes.byref(req_desc),
+                ):
+                    name = ctypes.wstring_at(desc_buf, max(0, req_desc.value // 2)).replace("\0", "").strip()
+
+                vendor_index = vendor_counts.get(vendor, 0)
+                vendor_counts[vendor] = vendor_index + 1
+                gpus.append(
+                    {
+                        "index": len(gpus),
+                        "vendor": vendor,
+                        "vendor_index": vendor_index,
+                        "name": name or f"{vendor.upper()} GPU",
+                        "pci_id": pci_id,
+                    }
+                )
         finally:
             setupapi.SetupDiDestroyDeviceInfoList(hdev)
 
-        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
-        if not vendors:
-            # 未识别到任何已知独立/核显厂商（如虚拟显卡或异常驱动），回退全量探测以保证准确性
-            return None, elapsed_ms, "setupapi_empty_fallback"
-        return vendors, elapsed_ms, "windows_setupapi"
+        if not gpus:
+            # 未识别到任何已知厂商物理显卡（如虚拟显卡或异常驱动），返回空列表以回退全量探测
+            return [], "setupapi_empty_fallback"
+        return gpus, "windows_setupapi"
     except Exception:
-        return None, round((time.perf_counter() - t0) * 1000, 2), "setupapi_error_fallback"
+        return [], "setupapi_error_fallback"
 
 
-def _probe_single_encoder(
+def detect_physical_gpus() -> tuple[list[dict[str, Any]], float, str]:
+    """枚举本机物理 GPU 列表（含全局编号、厂商、同厂商序号与名称）；失败返回空列表。"""
+    t0 = time.perf_counter()
+    gpus, method = _enumerate_display_adapters_setupapi()
+    return gpus, round((time.perf_counter() - t0) * 1000, 2), method
+
+
+def detect_physical_gpu_vendors() -> tuple[set[str] | None, float, str]:
+    """通过 Windows SetupAPI 枚举当前存在的物理显示设备厂商（零子进程）；异常或空结果返回 None 以回退全量探测。"""
+    gpus, elapsed_ms, method = detect_physical_gpus()
+    if not gpus:
+        return None, elapsed_ms, method
+    return {g["vendor"] for g in gpus}, elapsed_ms, method
+
+
+_DXGI_ADAPTER_RE = re.compile(
+    r"Using device ([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4}) \((.*)\)\.?\s*$", re.MULTILINE
+)
+
+
+def _probe_dxgi_adapter(
+    ffmpeg_path: str,
+    adapter_index: int,
+    timeout_sec: float,
+    cancellation: ProbeCancellation | None = None,
+) -> tuple[str, str]:
+    """借助 FFmpeg d3d11va 初始化日志读取指定 DXGI 适配器序号对应的 (PCI ID, 名称)；失败返回 ("", "")。"""
+    cmd = [
+        ffmpeg_path,
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "verbose",
+        "-init_hw_device",
+        f"d3d11va=velo_dx:{adapter_index}",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=black:s=64x64:r=25:d=0.04",
+        "-frames:v",
+        "1",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        _, stderr, _, timed_out = _run_cancellable_probe(cmd, timeout_sec, cancellation)
+    except ProbeCancelledError:
+        raise
+    except Exception:
+        return "", ""
+    if timed_out:
+        return "", ""
+    m = _DXGI_ADAPTER_RE.search(stderr or "")
+    if not m:
+        return "", ""
+    return f"{m.group(1).upper()}:{m.group(2).upper()}", (m.group(3) or "").strip()
+
+
+def assign_dxgi_indices(
+    gpus: list[dict[str, Any]],
+    ffmpeg_path: str,
+    timeout_sec: float = 8.0,
+    cancellation: ProbeCancellation | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """为物理 GPU 列表补充 dxgi_index（DXGI 适配器序号，供 AMF 派生设备与 QSV 设备选择使用）。
+
+    SetupAPI 枚举顺序与 DXGI 顺序不保证一致，因此按 PCI ID 精确匹配（名称兜底）；返回 (gpus, 探测子进程数)。
+    """
+    if not gpus or not ffmpeg_path:
+        return gpus, 0
+
+    result = [dict(g) for g in gpus]
+    probe_count = len(result) + 2
+    probes: dict[int, tuple[str, str]] = {}
+    with ThreadPoolExecutor(max_workers=min(4, probe_count)) as executor:
+        futures = {
+            executor.submit(_probe_dxgi_adapter, ffmpeg_path, i, timeout_sec, cancellation): i
+            for i in range(probe_count)
+        }
+        for future in as_completed(futures):
+            adx = futures[future]
+            pci_id, name = future.result()
+            if pci_id:
+                probes[adx] = (pci_id, name)
+
+    matched: dict[int, int] = {}
+    used_adapters: set[int] = set()
+
+    # 1) PCI ID 精确匹配
+    for i, gpu in enumerate(result):
+        pci = str(gpu.get("pci_id") or "").upper()
+        if not pci:
+            continue
+        for adx in sorted(probes):
+            if adx not in used_adapters and probes[adx][0] == pci:
+                matched[i] = adx
+                used_adapters.add(adx)
+                break
+
+    # 2) 名称兜底（部分驱动可能不在硬件 ID 中给出 DEV）
+    for i, gpu in enumerate(result):
+        if i in matched:
+            continue
+        gname = str(gpu.get("name") or "").strip().lower()
+        if not gname:
+            continue
+        for adx in sorted(probes):
+            if adx not in used_adapters and probes[adx][1].strip().lower() == gname:
+                matched[i] = adx
+                used_adapters.add(adx)
+                break
+
+    for i, adx in matched.items():
+        result[i]["dxgi_index"] = adx
+    return result, probe_count
+
+
+def _probe_single_encoder_with_args(
     ffmpeg_path: str,
     encoder: str,
+    global_args: list[str] | None = None,
+    encoder_args: list[str] | None = None,
     timeout_sec: float = 8.0,
     cancellation: ProbeCancellation | None = None,
 ) -> dict[str, Any]:
@@ -336,12 +501,14 @@ def _probe_single_encoder(
         "-hide_banner",
         "-loglevel",
         "error",
+        *(global_args or []),
         "-f",
         "lavfi",
         "-i",
         "color=c=black:s=1280x720:d=0.1",
         "-c:v",
         encoder,
+        *(encoder_args or []),
     ]
     # QSV 探测显式指定 nv12，避免部分 Intel 驱动因默认像素格式报错
     if encoder.endswith("_qsv"):
@@ -375,6 +542,22 @@ def _probe_single_encoder(
         "elapsed_ms": elapsed_ms,
         "error": error_msg,
     }
+
+
+def _probe_single_encoder(
+    ffmpeg_path: str,
+    encoder: str,
+    timeout_sec: float = 8.0,
+    cancellation: ProbeCancellation | None = None,
+) -> dict[str, Any]:
+    return _probe_single_encoder_with_args(
+        ffmpeg_path,
+        encoder,
+        None,
+        None,
+        timeout_sec=timeout_sec,
+        cancellation=cancellation,
+    )
 
 
 def _create_tiny_h264_probe_clip(
@@ -753,6 +936,24 @@ def detect_cpu_avx512(
     return result
 
 
+def _gpu_topology_signature(gpus: Any) -> list[tuple[str, str, str]] | None:
+    """提取物理 GPU 拓扑签名（按枚举顺序：厂商、PCI ID、名称）；无有效记录时返回 None。"""
+    if not isinstance(gpus, list) or not gpus:
+        return None
+    sig: list[tuple[str, str, str]] = []
+    for item in gpus:
+        if not isinstance(item, dict):
+            return None
+        sig.append(
+            (
+                str(item.get("vendor") or ""),
+                str(item.get("pci_id") or "").upper(),
+                str(item.get("name") or ""),
+            )
+        )
+    return sig
+
+
 def _is_cache_valid(
     record: Any,
     ffmpeg_path: str | None = None,
@@ -780,6 +981,15 @@ def _is_cache_valid(
                 return False
         except OSError:
             pass
+
+    # GPU 拓扑校验（零子进程）：物理显卡数量/顺序/PCI ID/名称变化时缓存失效，避免 dxgi_index 等设备映射过期；
+    # 旧记录无 gpus 或枚举失败时不做判定，保持兼容
+    cached_sig = _gpu_topology_signature(record.get("gpus"))
+    if cached_sig is not None:
+        fresh_gpus, _, _ = detect_physical_gpus()
+        fresh_sig = _gpu_topology_signature(fresh_gpus)
+        if fresh_sig is not None and fresh_sig != cached_sig:
+            return False
     return True
 
 
@@ -849,6 +1059,8 @@ def get_hardware_cache_or_skeleton(
             if avx_ready and avx_info is not None:
                 cache_read_ms = round((time.perf_counter() - t0) * 1000, 2)
                 cached = dict(record)
+                if not isinstance(cached.get("gpus"), list):
+                    cached["gpus"] = []
                 cached.update(local_fields)
                 cached["hostname"] = hostname
                 cached["cpu_avx512"] = bool(avx_info["supported"])
@@ -874,6 +1086,7 @@ def get_hardware_cache_or_skeleton(
         "schema_version": CACHE_SCHEMA_VERSION,
         "hostname": hostname,
         "ffmpeg_path": ffmpeg_path,
+        "gpus": [],
         "available_encoders": [],
         "recommended_encoder": "libx265",
         "hw_scale": {},
@@ -949,6 +1162,8 @@ def detect_hardware(
         and _is_cache_valid(hosts.get(hostname), ffmpeg_path=ffmpeg_path, ffmpeg_fp=ffmpeg_fp)
     ):
         cached = dict(hosts[hostname])
+        if not isinstance(cached.get("gpus"), list):
+            cached["gpus"] = []
         avx_procs = 0
         avx_ms = 0.0
         cached_avx = cached.get("cpu_avx512_info")
@@ -1011,6 +1226,11 @@ def detect_hardware(
         detected_vendors, gpu_enum_ms, gpu_enum_method = detect_physical_gpu_vendors()
     else:
         detected_vendors, gpu_enum_ms, gpu_enum_method = None, 0.0, "disabled"
+    gpus_enum, _, _ = detect_physical_gpus()
+    # 为物理 GPU 关联 DXGI 适配器序号（AMF 指定编码卡、QSV 设备选择都依赖 DXGI 序号）
+    if gpus_enum and ffmpeg_path:
+        gpus_enum, dxgi_procs = assign_dxgi_indices(gpus_enum, ffmpeg_path, timeout_sec, cancellation)
+        subprocess_count += dxgi_procs
 
     # AVX-512 检测（缓存未命中或强制重测时）
     t_avx0 = time.perf_counter()
@@ -1045,7 +1265,91 @@ def detect_hardware(
             specs_to_probe.append((enc, vendor, codec, is_hw))
 
     t_enc0 = time.perf_counter()
-    if specs_to_probe:
+    # 每卡实测：预过滤生效且有物理 GPU 列表时，对每个厂商的硬件编码器逐卡探测，
+    # 以区分同厂商不同 GPU 的能力差异（例如独显支持 AV1 编码而核显不支持）
+    gpus_snapshot = gpus_enum if (gpus_enum and detected_vendors is not None) else []
+    gpu_vendors_in_list = {str(g.get("vendor") or "") for g in gpus_snapshot if isinstance(g, dict)}
+    per_gpu_specs: list[tuple[str, str, str]] = [
+        (enc, vendor, codec)
+        for enc, vendor, codec, is_hw in specs_to_probe
+        if is_hw and vendor in gpu_vendors_in_list
+    ]
+    per_gpu_encoder_names = {enc for enc, _, _ in per_gpu_specs}
+    global_specs = [
+        (enc, vendor, codec, is_hw)
+        for enc, vendor, codec, is_hw in specs_to_probe
+        if enc not in per_gpu_encoder_names
+    ]
+    gpu_results: dict[int, dict[str, dict[str, Any]]] = {}
+    if per_gpu_specs and gpus_snapshot:
+        from .planner import build_device_select_args, get_encoder_vendor
+
+        # 任务：逐卡硬件编码器探测 + 其余（CPU/未匹配厂商）全局探测，全部并发执行
+        probe_tasks: list[tuple[str, dict[str, Any] | None, str]] = []
+        for enc, vendor, _codec in per_gpu_specs:
+            for gpu in gpus_snapshot:
+                if str(gpu.get("vendor") or "") == vendor:
+                    probe_tasks.append((enc, gpu, vendor))
+        for enc, vendor, _codec, _is_hw in global_specs:
+            probe_tasks.append((enc, None, vendor))
+
+        with ThreadPoolExecutor(max_workers=len(probe_tasks)) as executor:
+            task_map: dict[Any, tuple[str, int | None]] = {}
+            for enc, gpu, vendor in probe_tasks:
+                if gpu is None:
+                    fut = executor.submit(
+                        _probe_single_encoder, ffmpeg_path, enc, timeout_sec, cancellation
+                    )
+                    task_map[fut] = (enc, None)
+                else:
+                    sel_global, sel_encoder = build_device_select_args(
+                        get_encoder_vendor(enc), gpu, gpus_snapshot
+                    )
+                    fut = executor.submit(
+                        _probe_single_encoder_with_args,
+                        ffmpeg_path,
+                        enc,
+                        sel_global,
+                        sel_encoder,
+                        timeout_sec,
+                        cancellation,
+                    )
+                    task_map[fut] = (enc, int(gpu["index"]))
+            for future in as_completed(task_map):
+                enc, gpu_idx = task_map[future]
+                res = future.result()
+                subprocess_count += 1
+                if gpu_idx is None:
+                    results_by_name[enc] = res
+                else:
+                    gpu_results.setdefault(gpu_idx, {})[enc] = res
+
+        # 写回每卡可用编码器，并把逐卡结果合并成全局结果（任一 GPU 可用即视为本机可用）
+        for gpu in gpus_snapshot:
+            per = gpu_results.get(int(gpu["index"]), {})
+            gpu["encoders"] = [
+                enc
+                for enc, vendor, _codec in per_gpu_specs
+                if vendor == gpu.get("vendor") and per.get(enc, {}).get("available") is True
+            ]
+        for enc, _vendor, _codec in per_gpu_specs:
+            collected = [
+                gpu_results.get(int(g["index"]), {}).get(enc)
+                for g in gpus_snapshot
+                if isinstance(g, dict) and "index" in g
+            ]
+            collected = [r for r in collected if isinstance(r, dict)]
+            if not collected:
+                continue
+            ok = [r for r in collected if r.get("available")]
+            chosen = dict(ok[0] if ok else collected[0])
+            chosen["available"] = bool(ok)
+            chosen["error"] = "" if ok else str(chosen.get("error") or "")
+            chosen["elapsed_ms"] = round(
+                max(float(r.get("elapsed_ms") or 0.0) for r in collected), 2
+            )
+            results_by_name[enc] = chosen
+    elif specs_to_probe:
         with ThreadPoolExecutor(max_workers=len(specs_to_probe)) as executor:
             futures = {
                 executor.submit(
@@ -1107,6 +1411,7 @@ def detect_hardware(
         "ffmpeg_path": ffmpeg_path,
         "ffmpeg_fingerprint": ffmpeg_fp,
         "gpu_vendors_detected": sorted(detected_vendors) if detected_vendors is not None else None,
+        "gpus": gpus_enum,
         "available_encoders": available_encoders,
         "recommended_encoder": recommended,
         "hw_scale": hw_scale,
