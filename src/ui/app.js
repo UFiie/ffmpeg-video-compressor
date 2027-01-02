@@ -1503,7 +1503,7 @@
   // ==================== 应用版本气泡与自动更新弹窗 ====================
   function renderAppVersionBadge() {
     const info = state.appInfo;
-    const tag = (info && info.current_tag) || "v1.12";
+    const tag = (info && info.current_tag) || "v1.13";
     const ready = info && info.ready_update;
 
     const titleVer = $("app-title-version");
@@ -1558,7 +1558,7 @@
     const lockedByQueue = state.queueRunning || state.ffmpegUpdating;
 
     const curVerEl = $("app-cur-version");
-    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.12";
+    if (curVerEl) curVerEl.textContent = info.current_tag || "v1.13";
 
     const modePill = $("app-mode-pill");
     if (modePill) {

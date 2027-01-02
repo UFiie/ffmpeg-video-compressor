@@ -7,7 +7,7 @@ from __future__ import annotations
 
 APP_NAME = "VideoCompressor"
 APP_DISPLAY_NAME = "Video Compressor"
-APP_VERSION = "1.12"
+APP_VERSION = "1.13"
 APP_TAG = f"v{APP_VERSION}"
 
 GITHUB_REPO = "UFiie/ffmpeg-video-compressor"
