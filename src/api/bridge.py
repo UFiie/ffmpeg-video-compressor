@@ -436,6 +436,7 @@ class AppBridge:
         self._queue_running = False
         self._exiting = False
         self._allow_close = False
+        self._pending_activate = False
         self._tray = WindowTray()
         self._abort_requested = False
         self._running_task_ids: set[str] = set()
@@ -470,10 +471,12 @@ class AppBridge:
         self._min_size = min_size
 
     def _run_on_native_ui(self, fn: Any, async_invoke: bool = False) -> Any:
-        """在 WinForms UI 线程安全执行窗口操作；非 WinForms 平台直接返回 None。"""
+        """在 WinForms UI 线程安全执行窗口操作；非 WinForms 平台或异常时直接返回 None。"""
         win = self._window
         native = getattr(win, "native", None) if win is not None else None
         if native is None:
+            return None
+        if getattr(native, "IsDisposed", False) or getattr(native, "Disposing", False):
             return None
         try:
             from System import Func, Object
@@ -485,10 +488,7 @@ class AppBridge:
                 return native.Invoke(Func[Object](lambda: fn(native)))
             return fn(native)
         except Exception:
-            try:
-                return fn(native)
-            except Exception:
-                return None
+            return None
 
     @staticmethod
     def _set_win11_corners(hwnd: int, rounded: bool) -> None:
@@ -653,6 +653,35 @@ class AppBridge:
             return False
         threading.Thread(target=self.window_close, daemon=True).start()
         return False
+
+    def _on_closed(self) -> None:
+        """窗口关闭后兜底清理托盘图标（幂等）。"""
+        self._tray.dispose()
+
+    def activate_existing_window(self) -> dict[str, Any]:
+        """响应单实例唤醒信号：恢复托盘/最小化窗口并置顶激活。"""
+        with self._lock:
+            if self._exiting:
+                return {"ok": False, "reason": "exiting"}
+            win = self._window
+            if win is None or getattr(win, "native", None) is None:
+                self._pending_activate = True
+                return {"ok": True, "pending": True}
+
+        def _activate(form: Any) -> bool:
+            if self._exiting:
+                return False
+            return bool(self._tray.restore(form))
+
+        return {"ok": bool(self._run_on_native_ui(_activate))}
+
+    def flush_pending_activate(self) -> None:
+        """若启动窗口期收到过唤醒请求，在窗口显示后立即补执行一次置顶激活。"""
+        with self._lock:
+            pending = self._pending_activate
+            self._pending_activate = False
+        if pending:
+            self.activate_existing_window()
 
     def window_to_tray(self) -> dict[str, Any]:
         def request_exit():

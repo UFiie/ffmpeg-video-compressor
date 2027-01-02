@@ -691,6 +691,18 @@ try {
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text = "Velo 更新"
+    try {
+        $icoCandidates = @(
+            (Join-Path $AppDir "_internal\src\ui\app_icon.ico"),
+            (Join-Path $AppDir "src\ui\app_icon.ico")
+        )
+        foreach ($icoPath in $icoCandidates) {
+            if (Test-Path -LiteralPath $icoPath -PathType Leaf) {
+                $form.Icon = New-Object System.Drawing.Icon($icoPath)
+                break
+            }
+        }
+    } catch {}
     $form.Size = New-Object System.Drawing.Size(440, 185)
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
     $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog

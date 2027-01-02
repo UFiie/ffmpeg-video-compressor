@@ -46,14 +46,9 @@ def _strip_motw_on_frozen_dlls() -> None:
                     pass
 
 
-_strip_motw_on_frozen_dlls()
-
-import webview
-from webview.dom import DOMEventHandler
-
-from src.api.bridge import AppBridge
 from src.core import get_project_root
 from src.core.config_store import load_config
+from src.core.single_instance import SingleInstanceGuard
 from src.version import APP_DISPLAY_NAME, APP_TAG
 
 
@@ -87,7 +82,19 @@ def _resolve_app_icon() -> str | None:
     return str(candidate) if candidate.is_file() else None
 
 
-def _bind_native_drag_and_drop(window: webview.Window, bridge: AppBridge) -> None:
+def _set_windows_app_user_model_id() -> None:
+    """设置独立 AppUserModelID，避免源码运行时任务栏聚合到 python.exe 并显示旧图标。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("UFiie.Velo.Desktop")
+    except Exception:
+        pass
+
+
+def _bind_native_drag_and_drop(window: Any, bridge: Any, dom_event_handler: Any) -> None:
     """绑定 PyWebView 原生 DOM 拖放事件，读取 pywebviewFullPath 避免浏览器内存复制。"""
 
     def _set_drop_active(active: bool) -> None:
@@ -121,55 +128,75 @@ def _bind_native_drag_and_drop(window: webview.Window, bridge: AppBridge) -> Non
             bridge.handle_dropped_files(paths)
 
     doc = window.dom.document
-    doc.events.dragenter += DOMEventHandler(on_drag_enter, prevent_default=True)
-    doc.events.dragover += DOMEventHandler(on_drag_over, prevent_default=True)
-    doc.events.dragleave += DOMEventHandler(on_drag_leave, prevent_default=False)
-    doc.events.drop += DOMEventHandler(on_drop, prevent_default=True, stop_propagation=True)
+    doc.events.dragenter += dom_event_handler(on_drag_enter, prevent_default=True)
+    doc.events.dragover += dom_event_handler(on_drag_over, prevent_default=True)
+    doc.events.dragleave += dom_event_handler(on_drag_leave, prevent_default=False)
+    doc.events.drop += dom_event_handler(on_drop, prevent_default=True, stop_propagation=True)
 
 
 def main() -> None:
-    ui_index = _resolve_ui_index()
-    if not ui_index.is_file():
-        raise FileNotFoundError(f"未找到前端入口文件: {ui_index}")
+    guard = SingleInstanceGuard()
+    if not guard.acquire():
+        guard.signal_existing()
+        return
 
-    use_native_frame = os.environ.get("VC_NATIVE_FRAME", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
-    frameless_enabled = not use_native_frame
-    initial_theme = _read_initial_theme()
-    bg_color = "#0d1323" if initial_theme == "dark" else "#dce7ff"
+    try:
+        _strip_motw_on_frozen_dlls()
+        _set_windows_app_user_model_id()
 
-    bridge = AppBridge(app_start_perf=_APP_START_PERF)
-    window = webview.create_window(
-        title=f"{APP_DISPLAY_NAME} {APP_TAG} — 硬件加速视频精准压制",
-        url=str(ui_index),
-        js_api=bridge,
-        width=1240,
-        height=780,
-        min_size=(960, 620),
-        resizable=True,
-        frameless=frameless_enabled,
-        easy_drag=False,
-        background_color=bg_color,
-        text_select=True,
-    )
-    assert window is not None
-    bridge.attach_window(window, frameless=frameless_enabled, min_size=(960, 620))
+        import webview
+        from webview.dom import DOMEventHandler
 
-    def on_shown() -> None:
-        bridge.configure_native_window()
+        from src.api.bridge import AppBridge
 
-    def on_loaded() -> None:
-        _bind_native_drag_and_drop(window, bridge)
-        bridge.configure_native_window()
+        ui_index = _resolve_ui_index()
+        if not ui_index.is_file():
+            raise FileNotFoundError(f"未找到前端入口文件: {ui_index}")
 
-    window.events.shown += on_shown
-    window.events.loaded += on_loaded
-    window.events.closing += bridge._on_closing
+        use_native_frame = os.environ.get("VC_NATIVE_FRAME", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        frameless_enabled = not use_native_frame
+        initial_theme = _read_initial_theme()
+        bg_color = "#0d1323" if initial_theme == "dark" else "#dce7ff"
 
-    webview.start(debug=False, icon=_resolve_app_icon())
+        bridge = AppBridge(app_start_perf=_APP_START_PERF)
+        guard.start_listener(bridge.activate_existing_window)
+
+        window = webview.create_window(
+            title=f"{APP_DISPLAY_NAME} {APP_TAG} — 硬件加速视频精准压制",
+            url=str(ui_index),
+            js_api=bridge,
+            width=1240,
+            height=780,
+            min_size=(960, 620),
+            resizable=True,
+            frameless=frameless_enabled,
+            easy_drag=False,
+            background_color=bg_color,
+            text_select=True,
+        )
+        assert window is not None
+        bridge.attach_window(window, frameless=frameless_enabled, min_size=(960, 620))
+
+        def on_shown() -> None:
+            bridge.configure_native_window()
+            bridge.flush_pending_activate()
+
+        def on_loaded() -> None:
+            _bind_native_drag_and_drop(window, bridge, DOMEventHandler)
+            bridge.configure_native_window()
+
+        window.events.shown += on_shown
+        window.events.loaded += on_loaded
+        window.events.closing += bridge._on_closing
+        window.events.closed += bridge._on_closed
+
+        webview.start(debug=False, icon=_resolve_app_icon())
+    finally:
+        guard.release()
 
 
 if __name__ == "__main__":
